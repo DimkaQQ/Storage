@@ -362,7 +362,7 @@ export default function IikoSettings() {
             <ISync width={16} height={16} className={matrixSyncing ? 'animate-spin' : ''} /> {matrixSyncing ? 'Читаю таблицу…' : 'Зафиксировать матрицу'}
           </button>
           {matrixSyncResult && (
-              <span className={`chip order-3 ${matrixSyncResult.ok && matrixSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : matrixSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
+              <span className={`chip order-3 basis-full ${matrixSyncResult.ok && matrixSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : matrixSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
                 {matrixSyncResult.ok && !matrixSyncResult.conflicts?.length ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}
                 {matrixSyncResult.ok ? (matrixSyncResult.period ? `Матрица Алматы зафиксирована за ${monthName(matrixSyncResult.period)}` : 'Готово') + (matrixSyncResult.conflicts?.length ? ` · пропущены вкладки с занятым названием: ${matrixSyncResult.conflicts.join(', ')} — переименуйте в таблице` : '') : matrixSyncResult.message}
               </span>
@@ -374,7 +374,7 @@ export default function IikoSettings() {
             <ISync width={16} height={16} className={astanaSyncing ? 'animate-spin' : ''} /> {astanaSyncing ? 'Читаю таблицу…' : 'Зафиксировать матрицу'}
           </button>
           {astanaSyncResult && (
-              <span className={`chip order-3 ${astanaSyncResult.ok && astanaSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : astanaSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
+              <span className={`chip order-3 basis-full ${astanaSyncResult.ok && astanaSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : astanaSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
                 {astanaSyncResult.ok && !astanaSyncResult.conflicts?.length ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}
                 {astanaSyncResult.ok ? (astanaSyncResult.period ? `Матрица Астаны зафиксирована за ${monthName(astanaSyncResult.period)}` : 'Обновлено') + (astanaSyncResult.conflicts?.length ? ` · пропущены вкладки с занятым названием: ${astanaSyncResult.conflicts.join(', ')} — переименуйте в таблице` : '') : astanaSyncResult.message}
               </span>
@@ -383,31 +383,65 @@ export default function IikoSettings() {
             </div>
             {MATRIX_SNAPSHOTS && (
               <div className="space-y-3 border-t border-ink-700/60 pt-4">
-            {snapshots.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-400">
-                <span className="mr-1 font-medium text-fg-300">Зафиксировано</span>
-                {snapshots.map((x) => (
-                  <span key={x.period} className="chip border-ink-600 bg-ink-800/60 text-fg-300" title={x.fixedAt ? `Записано ${new Date(x.fixedAt).toLocaleString('ru-RU')}` : ''}>
-                    {x.periodLabel}{x.fixedTargets?.length ? ` · ${x.fixedTargets.map((t) => t === 'astana' ? 'Астана' : 'Алматы').join(', ')}` : ' · цены'}
-                    <button title="Снять фиксацию (этот период начнёт брать матрицу более раннего периода)" className="ml-1 text-fg-500 hover:text-bad"
-                      onClick={async () => { if (window.confirm(`Снять фиксацию матрицы за «${x.periodLabel}» (оба города)? Этот период станет брать матрицу ближайшего более раннего периода.`) && await deleteMatrixSnapshot(x.period)) { loadSnapshots(); await refreshMatrix() } }}>×</button>
-                  </span>
-                ))}
-              </div>
-            ) : <div className="text-xs text-fg-500">Пока ничего не зафиксировано</div>}
-            {/* снимки с отметкой «цены» — старые фиксации цен за отрезок или авто-копии прошлых месяцев: не помечены как зафиксированный город */}
-            {tabSnapshots.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-400">
-                <span className="mr-1 font-medium text-fg-300">Отдельные рестораны</span>
-                {tabSnapshots.map((x) => (
-                  <span key={`${x.tab}:${x.period}`} className="chip border-ink-600 bg-ink-800/60 text-fg-300">
-                    {x.tab} — {x.periodLabel}
-                    <button title="Удалить цены этого ресторана за период (он вернётся к ценам всех ресторанов)" className="ml-1 text-fg-500 hover:text-bad"
-                      onClick={async () => { if (window.confirm(`Снять фиксацию матрицы «${x.tab}» за «${x.periodLabel}»? Ресторан вернётся к матрице всего города.`) && await deleteMatrixSnapshot(x.period, x.tab)) { loadSnapshots(); await refreshMatrix() } }}>×</button>
-                  </span>
-                ))}
-              </div>
-            )}
+            {(() => {
+              // Один месяц — одна строка: «Ноябрь 2026 — весь город: Алматы» или «Ноябрь 2026 — рестораны: Tangirs, Сирена».
+              // Если город за месяц зафиксирован целиком, отдельные рестораны этого города за тот же месяц сервер убирает сам;
+              // ресторан, зафиксированный ПОСЛЕ города, показывается в той же строке как «отдельно».
+              const cityName = (t: string) => t === 'astana' ? 'Астана' : 'Алматы'
+              const monthKeys = [...new Set([...snapshots.filter((x) => x.fixedTargets?.length).map((x) => x.period), ...tabSnapshots.filter((x) => x.fixed).map((x) => x.period)])].sort().reverse()
+              const legacy = [...snapshots.filter((x) => !x.fixedTargets?.length).map((x) => ({ ...x, tab: undefined as string | undefined })), ...tabSnapshots.filter((x) => !x.fixed).map((x) => ({ ...x, tab: x.tab as string | undefined }))]
+              const drop = async (period: string, tab?: string) => { if (await deleteMatrixSnapshot(period, tab)) { loadSnapshots(); await refreshMatrix() } }
+              return (<>
+                <div className="text-xs font-medium uppercase tracking-wide text-fg-500">Зафиксировано</div>
+                {!monthKeys.length && <div className="text-xs text-fg-500">Пока ничего не зафиксировано</div>}
+                {monthKeys.length > 0 && (
+                  <div className="divide-y divide-ink-700/60 rounded-xl border border-ink-700">
+                    {monthKeys.map((m) => {
+                      const city = snapshots.find((x) => x.period === m && x.fixedTargets?.length)
+                      const tabs = tabSnapshots.filter((x) => x.period === m && x.fixed)
+                      return (
+                        <div key={m} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
+                          <div className="min-w-0">
+                            <div className="font-medium text-fg-100">{monthName(m)}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-400">
+                              {city && <span>{city.fixedTargets!.length === 2 ? 'весь месяц, оба города' : `весь город: ${city.fixedTargets!.map(cityName).join(', ')}`}</span>}
+                              {tabs.length > 0 && <span>{city ? '· отдельно:' : 'рестораны:'}</span>}
+                              {tabs.map((t) => (
+                                <span key={t.tab} className="chip border-ink-600 bg-ink-800/60 py-0 text-fg-300">{t.tab}
+                                  <button title={`Снять фиксацию «${t.tab}» за ${monthName(m)}`} className="ml-1 text-fg-500 hover:text-bad"
+                                    onClick={() => { if (window.confirm(`Снять фиксацию матрицы «${t.tab}» за ${monthName(m)}? Ресторан вернётся к матрице всего города.`)) void drop(m, t.tab) }}>×</button>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <button title={`Снять всю фиксацию за ${monthName(m)}`} className="shrink-0 rounded-lg px-2 py-1 text-xs text-fg-500 hover:bg-ink-800 hover:text-bad"
+                            onClick={async () => {
+                              if (!window.confirm(`Снять всю фиксацию матрицы за ${monthName(m)}${city ? ' (весь город' + (tabs.length ? ' и отдельные рестораны' : '') + ')' : ' (все рестораны)'}? Месяц станет брать матрицу ближайшего более раннего месяца.`)) return
+                              let ok = !city || await deleteMatrixSnapshot(m)
+                              for (const t of tabs) if (ok) ok = await deleteMatrixSnapshot(m, t.tab)
+                              loadSnapshots(); await refreshMatrix()
+                              if (!ok) window.alert(`Не удалось снять фиксацию за ${monthName(m)} полностью — обновите страницу и попробуйте ещё раз.`)
+                            }}>Снять</button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                {legacy.length > 0 && (
+                  <details className="text-xs text-fg-500">
+                    <summary className="cursor-pointer hover:text-fg-300">Ранее сохранённые цены ({legacy.length}) — до фиксации матрицы</summary>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {legacy.map((x) => (
+                        <span key={`${x.tab ?? ''}:${x.period}`} className="chip border-ink-700 bg-ink-900/60 text-fg-400">{x.tab ? `${x.tab} — ` : ''}{x.periodLabel}
+                          <button title="Удалить эти цены" className="ml-1 text-fg-500 hover:text-bad"
+                            onClick={() => { if (window.confirm(`Удалить сохранённые цены «${x.tab ? x.tab + ' — ' : ''}${x.periodLabel}»? Этот период станет брать цены ближайшего более раннего периода.`)) void drop(x.period, x.tab) }}>×</button>
+                        </span>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </>)
+            })()}
               </div>
             )}
           </div>
