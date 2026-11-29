@@ -10,7 +10,7 @@ import {
   listOrgs, listUsersByOrg, findUserByEmail, createUser, deleteUser, getUser, updateUserPassword,
   orgDataDir, wipeOrgKeepConnection, clearOrgFiles, CONNECTION_KEYS,
   getEnabledRestaurants, enableRestaurant, disableRestaurant, discoverRestaurants,
-  getMatrix, saveMatrix, unionAllMatrices, snapshotMeta, getCatalog, saveCatalog, getMatrixSnapshot, saveMatrixSnapshot, listMatrixSnapshots, deleteMatrixSnapshot, saveMatrixTabSnapshot, listMatrixTabSnapshots, deleteMatrixTabSnapshot, resolveMatrixFor, exportOrgData, resetOrgData, freezePastMonthsOnce,
+  getMatrix, saveMatrix, unionAllMatrices, snapshotMeta, getCatalog, saveCatalog, getMatrixSnapshot, saveMatrixSnapshot, listMatrixSnapshots, deleteMatrixSnapshot, saveMatrixTabSnapshot, getMatrixTabSnapshot, listMatrixTabSnapshots, deleteMatrixTabSnapshot, resolveMatrixFor, exportOrgData, resetOrgData, freezePastMonthsOnce,
   restoreUsersFromBackup, iikoLocked, iikoLockValues,
 } from './store.js'
 import * as editsDb from './editsDb.js'
@@ -683,10 +683,10 @@ async function matrixSyncHandler(req, res) {
     if (rawPeriod != null && (typeof rawPeriod !== 'string' || !isValidPeriod(rawPeriod))) {
       return res.status(400).json({ ok: false, message: 'Период должен быть месяцем (ГГГГ-ММ, например 2026-06) или отрезком (ГГГГ-ММ-ДД..ГГГГ-ММ-ДД, не длиннее ~3 месяцев)' })
     }
-    // Без периода («Обновить» в Проверке цен) — таблица города читается в общую матрицу программы (matrix.json) целиком:
+    // Без периода («Обновить из таблицы» в «Фиксации матрицы») — таблица города читается в общую матрицу программы (matrix.json) целиком:
     // новые строки добавляются, цены обновляются, удалённые из таблицы строки уходят. Зафиксированные месяцы (снимки) не меняются.
     // С периодом — ФИКСАЦИЯ: Google-таблица НЕ читается, общая матрица города (или одного ресторана) как есть копируется в снимок
-    // за этот период. Поэтому перед фиксацией нужно «Обновить», если таблицу меняли.
+    // за этот период. Поэтому перед фиксацией нужно «Обновить из таблицы», если таблицу меняли.
     const period = rawPeriod ?? null
     const excludeTabs = excludedTabsOf(settings)
     const keysV2 = settings.matrixKeysV2 === true // включается командой migrate-keys.js после переноса старых связей
@@ -762,10 +762,10 @@ function fixMatrixFromBase(req, res, { orgId, period, tab, target }) {
   const names = new Set(Object.values(base?.restaurantNames ?? {}))
   const cityTabs = (base?.tabsByTarget?.[target] ?? []).filter((n) => names.has(n))
   const cityRu = target === 'astana' ? 'Астана' : 'Алматы'
-  if (!base || !cityTabs.length) return res.status(409).json({ ok: false, message: `Матрицы (${cityRu}) в программе ещё нет — сначала нажмите «Обновить» в Проверке цен` })
+  if (!base || !cityTabs.length) return res.status(409).json({ ok: false, message: `Матрицы (${cityRu}) в программе ещё нет — сначала нажмите «Обновить из таблицы» в «Фиксации матрицы»` })
   if (tab) {
     const hit = cityTabs.find((n) => normKey(n) === normKey(tab))
-    if (!hit) return res.status(400).json({ ok: false, message: `Вкладки «${tab}» нет в матрице (${cityRu}). Если её недавно добавили в таблицу — нажмите «Обновить» в Проверке цен` })
+    if (!hit) return res.status(400).json({ ok: false, message: `Вкладки «${tab}» нет в матрице (${cityRu}). Если её недавно добавили в таблицу — нажмите «Обновить из таблицы» в «Фиксации матрицы»` })
     const slice = sliceMatching(base, [hit])
     saveMatrixTabSnapshot(orgId, hit, period, slice)
     return res.json({ ok: true, target, period, tab: hit, rows: rowKeys(slice).length, syncedAt: base.syncedAt?.[target] ?? null })
@@ -811,10 +811,9 @@ function startMatrixJob(req, res) {
     else if (fix) audit(req, CAT.PRICES, 'Не удалось зафиксировать матрицу', [where, String(out.body?.message || '').slice(0, 150)].filter(Boolean).join(': '))
   })
 }
-// «Обновить» — чтение Google-таблицы в общую матрицу (строки и ЦЕНЫ; решение заказчика 29.11.2026) — любому пользователю.
-// ФИКСАЦИЯ матрицы за период (period/tab) — только админ.
+// «Обновить из таблицы» (Google-таблица → общая матрица: строки и цены) и ФИКСАЦИЯ матрицы за период (period/tab) —
+// любому вошедшему пользователю (решение заказчика 29.11.2026: сотрудники тоже обновляют и фиксируют матрицу).
 app.post('/api/matrix/sync', requireAuth, (req, res, next) => {
-  if ((req.body?.period || req.body?.tab) && req.auth?.role !== 'admin') return res.status(403).json({ ok: false, message: 'Фиксировать цены может только администратор' })
   next()
 }, startMatrixJob)
 
@@ -833,10 +832,16 @@ app.get('/api/matching', requireAuth, (req, res) => {
   res.json(matching ? { ...matching, snapshotPeriod, snapshotLabel: snapshotPeriod ? periodLabelFor(snapshotPeriod) : null, tabSnapshots, fixedCities } : null)
 })
 
-app.delete('/api/matrix/snapshots', requireAuth, requireAdmin, (req, res) => {
+app.delete('/api/matrix/snapshots', requireAuth, (req, res) => {
   const period = String(req.query.period ?? '')
   if (!MATRIX_SNAPSHOTS || !isValidPeriod(period)) return res.status(400).json({ ok: false, message: 'Некорректный период' })
   const tab = typeof req.query.tab === 'string' && req.query.tab ? req.query.tab : null
+  // снять ФИКСАЦИЮ матрицы может любой пользователь (как и зафиксировать); старые сохранённые цены (авто-копии прошлых месяцев,
+  // цены за отрезки — без отметки фиксации) удаляет только админ: восстановить их потом нечем
+  if (req.auth.role !== 'admin') {
+    const fixed = tab ? getMatrixTabSnapshot(req.auth.orgId, tab, period)?.fixed === true : (getMatrixSnapshot(req.auth.orgId, period)?.fixedTargets?.length ?? 0) > 0
+    if (!fixed) return res.status(403).json({ ok: false, message: 'Удалять ранее сохранённые цены может только администратор' })
+  }
   const okDel = tab ? deleteMatrixTabSnapshot(req.auth.orgId, tab, period) : deleteMatrixSnapshot(req.auth.orgId, period)
   if (okDel) audit(req, CAT.PRICES, 'Удалил зафиксированные цены', `за ${periodLabelFor(period)}${tab ? `, вкладка ${tab}` : ''}`)
   res.json({ ok: okDel })
@@ -849,6 +854,8 @@ app.get('/api/matrix/snapshots', requireAuth, (req, res) => {
     tabs: !MATRIX_SNAPSHOTS ? [] : listMatrixTabSnapshots(orgId).map((t) => ({ ...t, periodLabel: periodLabelFor(t.period), fixedAt: t.fixedAt ?? null })),
     // когда матрица города последний раз обновлялась из Google-таблицы («Обновить») — фиксация берёт именно её
     syncedAt: getMatrix(orgId)?.syncedAt ?? {},
+    // у каких городов указана Google-таблица (без самих ID — сотрудник настроек не видит)
+    sheets: { almaty: !!getSettings(orgId).googleSheetId, astana: !!getSettings(orgId).astanaSheetId },
   })
 })
 

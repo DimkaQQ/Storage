@@ -463,7 +463,7 @@ export default function PriceCheck({ rows, city, noData }: { rows: Row[]; city?:
             <span className={`h-1.5 w-1.5 rounded-full ${moneyMode ? 'bg-brand-400' : 'bg-slate-600'}`} />
             {moneyMode ? <><span className="hidden xl:inline">Общ. сумма закупки</span><span className="xl:hidden">Сумма</span></> : <><span className="hidden xl:inline">тенге за 1кг</span><span className="xl:hidden">₸/кг</span></>}
           </button>
-            <button onClick={runUpdate} disabled={syncing} title={`Обновить: ${city || 'все города'}, ${period || 'выбранный период'}. Закупки из iiko и матрица (листы, поставщики, товары); цены матрицы не меняются. Выбор города и месяца в шапке.`}
+            <button onClick={runUpdate} disabled={syncing} title={`Обновить: ${city || 'все города'}, ${period || 'выбранный период'}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Фиксации матрицы»). Выбор города и месяца в шапке.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
               <ISync width={16} height={16} className={syncing ? 'animate-spin' : ''} /> {syncing ? (updateStep || (updRunning ? 'Обновляю…' : 'Идёт обновление…')) : 'Обновить'}
             </button>

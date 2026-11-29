@@ -66,7 +66,27 @@ export default function IikoSettings() {
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([])
   const [tabSnapshots, setTabSnapshots] = useState<TabSnapshotMeta[]>([])
   const [matrixSyncedAt, setMatrixSyncedAt] = useState<Record<string, string>>({})
-  const loadSnapshots = () => { if (!MATRIX_SNAPSHOTS) return; fetchMatrixSnapshots().then((r) => { if (r) { setSnapshots(r.periods); setTabSnapshots(r.tabs ?? []); setMatrixSyncedAt(r.syncedAt ?? {}) } }) }
+  // у каких городов указана Google-таблица (сотрудник настроек не видит — берём с сервера)
+  const [sheetCities, setSheetCities] = useState<Record<string, boolean>>({})
+  const loadSnapshots = () => { fetchMatrixSnapshots().then((r) => { if (r) { setSnapshots(r.periods); setTabSnapshots(r.tabs ?? []); setMatrixSyncedAt(r.syncedAt ?? {}); setSheetCities(r.sheets ?? {}) } }) }
+  // «Обновить из таблицы»: Google-таблица города → общая матрица программы (новые строки, цены, удалённые уходят)
+  const [readingCity, setReadingCity] = useState<'' | 'almaty' | 'astana'>('')
+  const [readResult, setReadResult] = useState<Record<string, { ok: boolean; message: string; warn?: boolean }>>({})
+  const readSheet = async (target: 'almaty' | 'astana') => {
+    setReadingCity(target); setReadResult((x) => ({ ...x, [target]: undefined as any }))
+    try {
+      // разработчик мог вписать новый ID/ключ в «Доступы» и не сохранить — сохраняем, иначе прочитается старая таблица
+      if (isDev && form) { const r0 = await saveSettings(form); if (r0) { setForm(r0); setSaved(true); reloadStatus() } }
+      const r = await syncMatrix(target)
+      const warn = [r.conflicts?.length ? `пропущены вкладки с занятым названием: ${r.conflicts.join(', ')} — переименуйте в таблице` : '',
+        r.catalogOverlay ? `колонок «как в iiko» в таблице нет — названия взяты из каталога${r.catalogUnmatched ? `, не опознано строк: ${r.catalogUnmatched}` : ''}` : ''].filter(Boolean).join('; ')
+      setReadResult((x) => ({ ...x, [target]: r.ok ? { ok: true, warn: !!warn, message: `Обновлено: ${r.rows ?? 0} строк таблицы${warn ? ' · ' + warn : ''}` } : { ok: false, message: r.message ?? 'ошибка' } }))
+      if (r.ok) { await refreshMatrix(); loadSnapshots() }
+    } catch (e) {
+      setReadResult((x) => ({ ...x, [target]: { ok: false, message: String((e as Error)?.message || e) } }))
+    } finally { setReadingCity('') }
+  }
+  const fmtTime = (iso?: string) => iso ? new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'ещё не обновлялась'
   // Границы периода-ключа («ГГГГ-ММ» — старые месячные снимки, или «с..по»)
   const boundsOf = (p: string) => {
     if (/^\d{4}-\d{2}$/.test(p)) { const last = new Date(Number(p.slice(0, 4)), Number(p.slice(5, 7)), 0).getDate(); return { a: `${p}-01`, b: `${p}-${String(last).padStart(2, '0')}` } }
@@ -119,18 +139,16 @@ export default function IikoSettings() {
     ...(matching?.tabsByTarget?.astana ?? []).map((tab) => ({ tab: realTitle(tab), city: 'Астана' })),
   ]).filter((x, i, arr) => arr.findIndex((y) => norm(y.tab) === norm(x.tab)) === i)
   const doSyncOne = async () => {
-    if (!form || !oneTabInfo || !matrixPeriod) return
+    if (!oneTabInfo || !matrixPeriod) return
     const cov = await coveredBy(oneTab); if (!askCovered(cov)) return
     setOneSyncing(true); setOneResult(null)
-    const r0 = (isDev ? await saveSettings(form) : null)
-    if (r0) { setForm(r0); setSaved(true); reloadStatus() }
     const r = await syncMatrix(oneTabInfo.target, matrixPeriod, oneTab)
     setOneResult(r.ok ? { ok: true, message: `Матрица «${oneRest}» зафиксирована за ${monthName(matrixPeriod)} (${r.rows ?? 0} позиций)` } : r)
     if (r.ok) { await dropCovered(cov); await refreshMatrix(); loadSnapshots() }
     setOneSyncing(false)
   }
-  // dataVersion растёт после «Обновить» в Проверке цен — подтягиваем «Матрица обновлялась: …» (страница остаётся смонтированной)
-  useEffect(() => { if (MATRIX_SNAPSHOTS) loadSnapshots() }, [dataVersion])
+  // dataVersion растёт после обновлений (в т.ч. у другой вкладки этой страницы) — подтягиваем «обновлялась: …» и список фиксаций
+  useEffect(() => { loadSnapshots() }, [dataVersion]) // eslint-disable-line react-hooks/exhaustive-deps
   type SyncRes = { ok: boolean; message?: string; period?: string | null; conflicts?: string[]; catalogOverlay?: boolean; catalogUnmatched?: number; catalogRows?: number }
   const [matrixSyncResult, setMatrixSyncResult] = useState<SyncRes | null>(null)
   // Астана — отдельная таблица, свои test/sync, тот же сервисный аккаунт.
@@ -144,7 +162,8 @@ export default function IikoSettings() {
   const [astanaSyncing, setAstanaSyncing] = useState(false)
   const [astanaSyncResult, setAstanaSyncResult] = useState<SyncRes | null>(null)
 
-  useEffect(() => { fetchSettings().then((s) => s && setForm(s)) }, [])
+  // настройки (доступы) — только админу; сотрудник видит фиксацию и обновление матрицы без них
+  useEffect(() => { if (user?.role === 'admin') fetchSettings().then((s) => s && setForm(s)) }, [user?.role])
 
   // Любое поле формы может относиться к iiko ИЛИ к матрице — чистим все «зелёные» результаты сразу.
   const set = (patch: Partial<Settings>) => {
@@ -160,14 +179,14 @@ export default function IikoSettings() {
   const save = async () => {
     if (!form) return
     const r = (isDev ? await saveSettings(form) : null)
-    if (r) { setForm(r); setSaved(true); reloadStatus() }
+    if (r) { setForm(r); setSaved(true); reloadStatus(); loadSnapshots() }
   }
   const test = async () => {
     if (!form) return
     setTesting(true); setTestResult(null)
     // «Проверить» = «Сохранить и проверить»: введённое не пропадает, если уйти со страницы
     const r = (isDev ? await saveSettings(form) : null)
-    if (r) { setForm(r); setSaved(true); reloadStatus() }
+    if (r) { setForm(r); setSaved(true); reloadStatus(); loadSnapshots() }
     setTestResult(await testConnection(form))
     setTesting(false)
   }
@@ -175,30 +194,25 @@ export default function IikoSettings() {
     if (!form) return
     setMatrixTesting(true); setMatrixTestResult(null); setAstanaTesting(true); setAstanaTestResult(null)
     const r = (isDev ? await saveSettings(form) : null)
-    if (r) { setForm(r); setSaved(true); reloadStatus() }
+    if (r) { setForm(r); setSaved(true); reloadStatus(); loadSnapshots() }
     setMatrixTestResult(await testMatrixConnection(form))
     setMatrixTesting(false)
     setAstanaTestResult(await testMatrixConnection(form, 'astana'))
     setAstanaTesting(false)
   }
   const doSyncMatrix = async () => {
-    if (!form) return
+    if (!MATRIX_SNAPSHOTS) return // без снимков фиксации нет (чтение таблицы — «Обновить из таблицы»)
     const cov = MATRIX_SNAPSHOTS ? await coveredBy() : []; if (!askCovered(cov)) return
     setMatrixSyncing(true); setMatrixSyncResult(null)
-    // Сохраняем перед синком: иначе синк ушёл бы со старым ID/ключом, а не с только что вписанным
-    const r0 = (isDev ? await saveSettings(form) : null)
-    if (r0) { setForm(r0); setSaved(true); reloadStatus() }
     const r = await syncMatrix(undefined, MATRIX_SNAPSHOTS ? matrixPeriod || undefined : undefined)
     setMatrixSyncResult(r)
     if (r.ok) { await dropCovered(cov); await refreshMatrix(); loadSnapshots() }
     setMatrixSyncing(false)
   }
   const doSyncAstana = async () => {
-    if (!form) return
+    if (!MATRIX_SNAPSHOTS) return
     const cov = MATRIX_SNAPSHOTS ? await coveredBy() : []; if (!askCovered(cov)) return
     setAstanaSyncing(true); setAstanaSyncResult(null)
-    const r0 = (isDev ? await saveSettings(form) : null)
-    if (r0) { setForm(r0); setSaved(true); reloadStatus() }
     const r = await syncMatrix('astana', MATRIX_SNAPSHOTS ? matrixPeriod || undefined : undefined)
     setAstanaSyncResult(r)
     if (r.ok) { await dropCovered(cov); await refreshMatrix(); loadSnapshots() }
@@ -249,7 +263,7 @@ export default function IikoSettings() {
     setTimeout(() => window.location.reload(), 2500)
   }
 
-  if (!backendOnline || !form) {
+  if (!backendOnline || (isDev && !form)) {
     return (
       <div className="space-y-5">
         <div className="card p-6">
@@ -305,13 +319,39 @@ export default function IikoSettings() {
       {(section === 'matrix' || !isDev) && (<>
       <div>
         <div>
+          <div className="mx-auto mb-5 w-full max-w-2xl space-y-3 rounded-2xl border border-ink-600/70 bg-ink-850 p-5">
+            <div>
+              <div className="mb-1 text-base font-semibold text-fg-50">Матрица из Google-таблицы</div>
+              <p className="text-xs leading-relaxed text-fg-500">Матрица программы — копия Google-таблицы: рестораны, поставщики, товары и цены. «Обновить из таблицы» добавляет новые строки, обновляет цены и убирает удалённые. Цены месяцев без фиксации меняются вместе с ней, зафиксированные месяцы — нет.</p>
+            </div>
+            {(['almaty', 'astana'] as const).map((t) => {
+              const name = t === 'astana' ? 'Астана' : 'Алматы'
+              const res = readResult[t]
+              return (
+                <div key={t} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-ink-700 bg-ink-900/40 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-medium text-fg-100">{name}</div>
+                    <div className="text-xs text-fg-500">{sheetCities[t] === false ? 'Таблица не подключена' : `Обновлялась: ${fmtTime(matrixSyncedAt[t])}`}</div>
+                  </div>
+                  <button onClick={() => void readSheet(t)} disabled={!!readingCity || sheetCities[t] === false}
+                    className="btn h-10 border border-ink-600 bg-ink-900/60 text-sm text-fg-100 hover:border-ink-500 disabled:opacity-50">
+                    <ISync width={16} height={16} className={readingCity === t ? 'animate-spin' : ''} /> {readingCity === t ? 'Читаю таблицу…' : 'Обновить из таблицы'}
+                  </button>
+                  {res && (
+                    <span className={`chip basis-full ${res.ok && res.warn ? 'border-warn/40 bg-warn/10 text-warn' : res.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
+                      {res.ok && !res.warn ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}{res.message}
+                    </span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
           <div className="mx-auto w-full max-w-2xl space-y-5 rounded-2xl border border-ink-600/70 bg-ink-850 p-5">
             {MATRIX_SNAPSHOTS && (
               <>
                 <div>
                   <div className="mb-1 text-base font-semibold text-fg-50">Зафиксировать матрицу</div>
-                  <p className="mb-2 text-xs leading-relaxed text-fg-500">Сохраняет матрицу программы за месяц: плановые цены, названия, товары, поставщиков и кто на что назначен. Матрица программы — то, что загрузило последнее «Обновить» в Проверке цен; если Google-таблицу с тех пор меняли, сначала нажмите «Обновить». Зафиксированный месяц потом не меняется. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
-                  <p className="mb-3 text-xs text-fg-400">Матрица обновлялась: {(['almaty', 'astana'] as const).map((t) => `${t === 'astana' ? 'Астана' : 'Алматы'} — ${matrixSyncedAt[t] ? new Date(matrixSyncedAt[t]).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'ещё не было'}`).join(' · ')}</p>
+                  <p className="mb-3 text-xs leading-relaxed text-fg-500">Сохраняет матрицу программы (блок выше) за месяц: плановые цены, названия, товары, поставщиков и кто на что назначен. Если Google-таблицу меняли — сначала «Обновить из таблицы». Зафиксированный месяц потом не меняется. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
                   <div className="mb-2 text-xs font-medium uppercase tracking-wide text-fg-500">Месяц</div>
                   <select value={matrixMonth} onChange={(e) => { setMatrixMonth(e.target.value); setMatrixMonthTouched(true); setMatrixSyncResult(null); setAstanaSyncResult(null); setOneResult(null) }}
                     className="h-10 w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100 sm:w-64">
@@ -341,7 +381,7 @@ export default function IikoSettings() {
                     </select>
                   </label>
                 </div>
-                {sheetTabs.length === 0 && <div className="text-[11px] text-warn">Список вкладок таблицы пока пуст — один раз нажмите «Обновить» в Проверке цен, чтобы он загрузился.</div>}
+                {sheetTabs.length === 0 && <div className="text-[11px] text-warn">Список вкладок таблицы пока пуст — нажмите «Обновить из таблицы» выше, чтобы он загрузился.</div>}
                 {oneRest && !oneTab && sheetTabs.length > 0 && <div className="text-[11px] text-warn">У этого ресторана не настроена вкладка таблицы — выберите её в Справочники → Точки → «Вкладка матрицы».</div>}
                 {oneRest && oneTab && !tabMatchesRestaurant && <div className="text-[11px] text-bad">Ресторан «{oneRest}» сверяется с другой вкладкой: «{realTitle(matchRestaurant(edits, oneRest))}». Чтобы цены не попали не туда, выберите её тут или измените вкладку в Справочники → Точки.</div>}
                 <div className="flex flex-wrap items-center gap-3">
@@ -373,7 +413,7 @@ export default function IikoSettings() {
         </div>
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-ink-700 bg-ink-900/40 px-4 py-3 ${MATRIX_SNAPSHOTS && matrixScope === 'one' ? 'hidden' : ''}`}>
           <span className="min-w-0 flex-1 text-[15px] font-medium text-fg-100">Астана</span>
-          <button onClick={doSyncAstana} disabled={astanaSyncing || !form?.astanaSheetId || (MATRIX_SNAPSHOTS && !matrixPeriod)} className="btn order-2 bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
+          <button onClick={doSyncAstana} disabled={astanaSyncing || sheetCities.astana === false || (MATRIX_SNAPSHOTS && !matrixPeriod)} className="btn order-2 bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
             <ISync width={16} height={16} className={astanaSyncing ? 'animate-spin' : ''} /> {astanaSyncing ? 'Фиксирую…' : 'Зафиксировать матрицу'}
           </button>
           {astanaSyncResult && (
@@ -419,7 +459,7 @@ export default function IikoSettings() {
                           </div>
                           <button title={`Снять всю фиксацию за ${monthName(m)}`} className="shrink-0 rounded-lg px-2 py-1 text-xs text-fg-500 hover:bg-ink-800 hover:text-bad"
                             onClick={async () => {
-                              if (!window.confirm(`Снять всю фиксацию матрицы за ${monthName(m)}${city ? ' (весь город' + (tabs.length ? ' и отдельные рестораны' : '') + ')' : ' (все рестораны)'}? Месяц станет брать матрицу ближайшего более раннего месяца.`)) return
+                              if (!window.confirm(`Снять всю фиксацию матрицы за ${monthName(m)}${city ? ' (весь город' + (tabs.length ? ' и отдельные рестораны' : '') + ')' : ' (все рестораны)'}? Месяц станет брать матрицу программы (последнее «Обновить из таблицы»).`)) return
                               let ok = !city || await deleteMatrixSnapshot(m)
                               for (const t of tabs) if (ok) ok = await deleteMatrixSnapshot(m, t.tab)
                               loadSnapshots(); await refreshMatrix()
@@ -436,8 +476,8 @@ export default function IikoSettings() {
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {legacy.map((x) => (
                         <span key={`${x.tab ?? ''}:${x.period}`} className="chip border-ink-700 bg-ink-900/60 text-fg-400">{x.tab ? `${x.tab} — ` : ''}{x.periodLabel}
-                          <button title="Удалить эти цены" className="ml-1 text-fg-500 hover:text-bad"
-                            onClick={() => { if (window.confirm(`Удалить сохранённые цены «${x.tab ? x.tab + ' — ' : ''}${x.periodLabel}»? Этот период станет брать цены ближайшего более раннего периода.`)) void drop(x.period, x.tab) }}>×</button>
+                          {user?.role === 'admin' && <button title="Удалить эти цены (только администратор)" className="ml-1 text-fg-500 hover:text-bad"
+                            onClick={() => { if (window.confirm(`Удалить сохранённые цены «${x.tab ? x.tab + ' — ' : ''}${x.periodLabel}»? Этот период станет брать цены общей матрицы программы.`)) void drop(x.period, x.tab) }}>×</button>}
                         </span>
                       ))}
                     </div>
@@ -459,15 +499,15 @@ export default function IikoSettings() {
               {status.message ? <span className="mt-1 block break-words text-fg-400">{status.message.split(' — ').join('\n')}</span> : null}
             </div>
           )}
-          {form.iikoLocked ? (
+          {form!.iikoLocked ? (
             <div className="mt-3 rounded-lg border border-ink-600 bg-ink-850 p-3 text-sm text-fg-300">
               Доступ к iiko задан на сервере и зафиксирован: в программе его не изменить. Чтобы сменить пользователя, нужно поменять файл .env на сервере и запустить ./deploy.sh.
             </div>
           ) : (
           <div className="mt-3 grid grid-cols-2 gap-3">
-            <Field label="Адрес сервера iiko" hint="URL и порт resto API, напр. https://ваш-сервер:443" value={form.serverUrl} onChange={(v) => set({ serverUrl: v })} placeholder="https://host:443" full />
-            <Field label="Логин" value={form.login} onChange={(v) => set({ login: v })} />
-            <Field label="Пароль" type="password" value={form.password} onChange={(v) => set({ password: v })} placeholder="•••••••• (не менять — оставьте пустым)" />
+            <Field label="Адрес сервера iiko" hint="URL и порт resto API, напр. https://ваш-сервер:443" value={form!.serverUrl} onChange={(v) => set({ serverUrl: v })} placeholder="https://host:443" full />
+            <Field label="Логин" value={form!.login} onChange={(v) => set({ login: v })} />
+            <Field label="Пароль" type="password" value={form!.password} onChange={(v) => set({ password: v })} placeholder="•••••••• (не менять — оставьте пустым)" />
           </div>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -480,14 +520,14 @@ export default function IikoSettings() {
         <details>
           <summary className={summary}>Доступ к таблицам</summary>
           <div className="mt-3 grid grid-cols-2 gap-3">
-            <Field label="Таблица Алматы — ссылка или ID" hint="Можно вставить прямо ссылку из адресной строки — ID вытащится сам" value={form.googleSheetId} onChange={(v) => set({ googleSheetId: extractSheetId(v) })} placeholder="https://docs.google.com/spreadsheets/d/…/edit" full />
-            <Field label="Таблица Астаны — ссылка или ID" hint="Отдельная таблица для точек Астаны. Сервисный аккаунт должен быть приглашён читателем и в неё." value={form.astanaSheetId} onChange={(v) => set({ astanaSheetId: extractSheetId(v) })} placeholder="https://docs.google.com/spreadsheets/d/…/edit" full />
+            <Field label="Таблица Алматы — ссылка или ID" hint="Можно вставить прямо ссылку из адресной строки — ID вытащится сам" value={form!.googleSheetId} onChange={(v) => set({ googleSheetId: extractSheetId(v) })} placeholder="https://docs.google.com/spreadsheets/d/…/edit" full />
+            <Field label="Таблица Астаны — ссылка или ID" hint="Отдельная таблица для точек Астаны. Сервисный аккаунт должен быть приглашён читателем и в неё." value={form!.astanaSheetId} onChange={(v) => set({ astanaSheetId: extractSheetId(v) })} placeholder="https://docs.google.com/spreadsheets/d/…/edit" full />
             <div className="col-span-2">
               <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-fg-400">
                 Ключ сервисного аккаунта (JSON)
                 <InfoTip text="Весь файл, который скачали в Google Cloud Console → Service Accounts → Keys → Add Key → JSON. Хранится только на сервере, один на обе таблицы." />
               </label>
-              <textarea rows={3} value={form.googleServiceAccountKey} onChange={(e) => set({ googleServiceAccountKey: e.target.value })}
+              <textarea rows={3} value={form!.googleServiceAccountKey} onChange={(e) => set({ googleServiceAccountKey: e.target.value })}
                 placeholder='{"type": "service_account", …} (не менять — оставьте пустым, если ключ уже сохранён)'
                 className="w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 py-2 font-mono text-xs text-fg-100 placeholder:text-fg-600 focus:border-brand-500 focus:outline-none" />
             </div>
@@ -555,14 +595,14 @@ export default function IikoSettings() {
       {/* schedule */}
       <Section title="Автообновление" subtitle="Приложение будет само подтягивать данные из iiko по расписанию.">
         <label className="flex cursor-pointer items-center gap-3">
-          <Checkbox checked={form.autoEnabled} onChange={() => set({ autoEnabled: !form.autoEnabled })} />
+          <Checkbox checked={form!.autoEnabled} onChange={() => set({ autoEnabled: !form!.autoEnabled })} />
           <span className="text-sm text-fg-200">Обновлять автоматически</span>
           <InfoTip text="Сервис на сервере запускает обновление по расписанию, даже когда приложение закрыто." />
         </label>
-        <div className={`mt-3 flex flex-wrap gap-2 ${form.autoEnabled ? '' : 'pointer-events-none opacity-40'}`}>
+        <div className={`mt-3 flex flex-wrap gap-2 ${form!.autoEnabled ? '' : 'pointer-events-none opacity-40'}`}>
           {INTERVALS.map((i) => (
             <button key={i.id} onClick={() => set({ interval: i.id })}
-              className={`chip ${form.interval === i.id ? 'border-brand-500 bg-brand-500/10 text-brand-300' : 'border-ink-600 text-fg-400 hover:text-fg-200'}`}>
+              className={`chip ${form!.interval === i.id ? 'border-brand-500 bg-brand-500/10 text-brand-300' : 'border-ink-600 text-fg-400 hover:text-fg-200'}`}>
               {i.label}
             </button>
           ))}

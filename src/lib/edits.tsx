@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
 import { MATRIX_SNAPSHOTS } from './features'
 import { BUNDLED, BUNDLED_PERIODS, bundledDataset, MatchingTable, Edits, EMPTY_EDITS, Parsed, Row, RowColor, BaseRow, SupplierAgg, ProductAgg, VenueMeta, VenuePatch, PackAlias, ProductLink, SupplierLink, AmbiguousVariant, EMPTY_MATCHING, computeRows, parseDataset, applyVenueOverrides, setRestaurantScope } from './data'
-import { syncMatrix, fetchDataset, fetchDatasetAll, fetchPeriods, fetchStatus, fetchEdits, saveEdits, applyEditOp, triggerSync, fetchVenues, enableVenue, disableVenue, fetchMatching, setManualLinks, fetchMatchingAll, Venues, SyncStatus, PeriodMeta } from './api'
+import { fetchDataset, fetchDatasetAll, fetchPeriods, fetchStatus, fetchEdits, saveEdits, applyEditOp, triggerSync, fetchVenues, enableVenue, disableVenue, fetchMatching, setManualLinks, fetchMatchingAll, Venues, SyncStatus, PeriodMeta } from './api'
 
 const KEY = 'pricecheck-edits-v2'
 
@@ -234,7 +234,7 @@ interface Ctx {
   backendOnline: boolean
   status: SyncStatus | null
   syncing: boolean
-  // «Обновить» в Проверке цен: закупки из iiko за открытый период + матрица программы из Google-таблицы (строки, поставщики и цены; зафиксированные месяцы не меняются) + пересчёт
+  // «Обновить» в Проверке цен: закупки из iiko за открытый период + пересчёт. Матрица из Google-таблицы обновляется в «Фиксации матрицы»
   updateAll: (city?: string | null) => Promise<{ ok: boolean; message: string }>
   updateStep: string
   // растёт, когда данные или матрица на сервере изменились (обновление, фиксация цен): по нему страницы сбрасывают свои кэши
@@ -607,7 +607,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     if (MATRIX_SNAPSHOTS) loadMatching(period)
   }, [loadData, loadMatching])
 
-  // «Обновить» одной кнопкой: закупки из iiko за месяц(ы) открытого периода → матрица (только названия, цены не трогаются) → пересчёт экрана.
+  // «Обновить» одной кнопкой: закупки из iiko за месяц(ы) открытого периода → пересчёт экрана (матрица — «Обновить из таблицы» в «Фиксации матрицы»).
   // Ошибка одного шага не останавливает остальные — в итоге перечисляется, что не получилось.
   const [updateStep, setUpdateStep] = useState('')
   const [dataVersion, setDataVersion] = useState(0)
@@ -616,8 +616,6 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     setSyncing(true)
     const key = periodKeyRef.current
     const problems: string[] = []
-    let matrixRead = false
-    let matrixNames = ''
     try {
       let months: string[] = []
       const range = /^(\d{4})-(\d{2})-\d{2}\.\.(\d{4})-(\d{2})-\d{2}$/.exec(key)
@@ -648,27 +646,14 @@ export function EditsProvider({ children }: { children: ReactNode }) {
         if (final === null) { problems.push(`закупки ${m}: загрузка идёт дольше обычного — она продолжается на сервере, обновите страницу позже`); stopped = true }
         else if (final.lastResult !== 'ok') problems.push(`закупки ${m}: ${final.message ?? 'ошибка загрузки'}`)
       }
-      // города по очереди (защита от одинаковых названий вкладок сверяет города по уже сохранённой матрице)
       if (stopped) throw new Error('остановлено: загрузка закупок ещё идёт')
-      setUpdateStep('Читаю матрицу…')
-      // выбран город — читаем матрицу только его таблицы; не выбран — обе
-      const noSheet = (r: { ok: boolean; message?: string }) => !r.ok && /ID таблицы/.test(r.message ?? '')
-      const read: string[] = []
-      for (const [name, target] of [['Алматы', 'almaty'], ['Астана', 'astana']] as const) {
-        if (city && city !== name) continue
-        const r = await syncMatrix(target)
-        if (r.ok) read.push(name)
-        else if (!noSheet(r)) problems.push(`матрица ${name}: ${r.message ?? 'ошибка'}`)
-      }
-      matrixRead = read.length > 0
-      matrixNames = read.join(' и ')
       setUpdateStep('Пересчитываю…')
       await loadVenues(); await loadPeriods(); await loadData(periodKeyRef.current)
       await loadMatching(periodKeyRef.current)
     } catch (e) {
       problems.push(String((e as Error)?.message || e))
     } finally { setSyncing(false); setUpdateStep(''); bumpData() }
-    return problems.length ? { ok: false, message: 'Обновлено не полностью: ' + problems.join('; ') } : { ok: true, message: (city ? `${city}: обновлено` : 'Обновлено') + (matrixRead ? ` — закупки и матрица (${matrixNames})` : ' — закупки (матрицу не читали: таблица Google не подключена)') }
+    return problems.length ? { ok: false, message: 'Обновлено не полностью: ' + problems.join('; ') } : { ok: true, message: (city ? `${city}: закупки из iiko обновлены` : 'Закупки из iiko обновлены') }
   }, [loadData, loadMatching, loadPeriods, loadVenues, pollUntilSyncDone, bumpData])
 
   const reloadData = useCallback(async () => {

@@ -806,10 +806,10 @@ export default function DataEditor() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {!(realMatching.tabsByTarget?.astana?.length) && (
-            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Вкладки таблицы Астаны ещё не прочитаны: нажмите «Обновить» в Проверке цен">Таблица Астаны не загружена</span>
+            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Вкладки таблицы Астаны ещё не прочитаны: нажмите «Обновить из таблицы» в «Фиксации матрицы»">Таблица Астаны не загружена</span>
           )}
           {!!realMatching.tabsByTarget && !realMatching.tabTitles && (
-            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Нажмите «Обновить» в Проверке цен, чтобы названия вкладок стали как в таблице">Названия вкладок устарели</span>
+            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Нажмите «Обновить из таблицы» в «Фиксации матрицы», чтобы названия вкладок стали как в таблице">Названия вкладок устарели</span>
           )}
           {catalogDirty || savingCatalog ? (
             <button onClick={() => setReviewOpen(true)} className="chip border-warn/40 bg-warn/10 text-warn hover:bg-warn/20" title="Показать, что изменено и не сохранено">
@@ -1258,7 +1258,7 @@ export default function DataEditor() {
                                 setVenue(r.name, { matrix: !v || norm(v) === norm(r.name) ? '' : v })
                               }}
                               className={`h-9 w-full rounded-md border bg-ink-900/60 px-2 text-sm text-fg-100 focus:border-brand-500 focus:outline-none disabled:opacity-50 ${value || noTabsYet ? 'border-ink-600' : 'border-warn/60'}`}
-                              title={noTabsYet ? 'Таблица ещё не подключена: вкладки появятся после «Обновить» в Проверке цен' : value ? undefined : 'Эта точка пока не привязана ни к одной вкладке матрицы — закупки будут «Нет в матрице»'}
+                              title={noTabsYet ? 'Таблица ещё не подключена: вкладки появятся после «Обновить из таблицы» в «Фиксации матрицы»' : value ? undefined : 'Эта точка пока не привязана ни к одной вкладке матрицы — закупки будут «Нет в матрице»'}
                             >
                               {noTabsYet ? <option value="">Таблица не подключена</option> : !value && <option value="">— выберите вкладку —</option>}
                               {tabOptions(r.city, value).map((n) => <option key={n} value={n}>{realMatching.tabTitles?.[norm(n)] ?? n}</option>)}
@@ -1276,7 +1276,7 @@ export default function DataEditor() {
                 : tab === 'suppliers' && sFilter === 'new' ? 'Все компании разобраны: в справочнике есть каждая.'
                 : (tab === 'suppliers' && sFilter === 'changed') || (tab === 'products' && pChangedOnly) ? 'Несохранённых изменений здесь нет.'
                 : tab === 'products' && noNameOnly ? 'У всех строк матрицы есть название из iiko.'
-                : editorRestaurant ? `У «${editorRestaurant}» здесь пока ничего нет.` : 'Здесь пока пусто: данные появятся после «Обновить» в Проверке цен.'}
+                : editorRestaurant ? `У «${editorRestaurant}» здесь пока ничего нет.` : 'Здесь пока пусто: закупки появятся после «Обновить» в Проверке цен, матрица — после «Обновить из таблицы» в «Фиксации матрицы».'}
             </div>
           )}
         </div>

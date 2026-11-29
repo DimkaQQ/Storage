@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PeriodMeta, fetchMatrixSnapshots, deleteMatrixSnapshot, syncMatrix } from '../lib/api'
 import { useEdits } from '../lib/edits'
-import { useAuth } from '../lib/auth'
 import { MATRIX_SNAPSHOTS } from '../lib/features'
 import { IClock, IChevron, ILock, ISync } from './icons'
 
@@ -10,7 +9,7 @@ import { IClock, IChevron, ILock, ISync } from './icons'
  * из них правильная). Вкладка «Месяц» — 12 месяцев года с отметками (● закупки загружены, замок — матрица зафиксирована),
  * «Даты» — календарь дней: первый клик — начало, второй — конец. Любой отрезок собирается из загруженных месяцев
  * (сервер: /api/data → composeRange). Внизу — что есть по выбранному периоду и две кнопки: «Загрузить из iiko»
- * (та же updateAll, что «Обновить» в Проверке цен) и для админа «Зафиксировать матрицу» (только целый месяц; город из шапки или оба; подробно — страница «Фиксация матрицы»).
+ * (та же updateAll, что «Обновить» в Проверке цен) и «Зафиксировать матрицу» (всем пользователям; только целый месяц; город из шапки или оба; подробно — страница «Фиксация матрицы»).
  */
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']
 const MONTHS_S = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек']
@@ -45,8 +44,6 @@ const when = (ms: number) => new Date(ms).toLocaleString('ru-RU', { day: 'numeri
 
 export default function PeriodPicker({ periods, value, onChange, city = null }: { periods: PeriodMeta[]; value: string; onChange: (period: string) => void; city?: string | null }) {
   const { updateAll, updateStep, syncing, matrixPriceLabel, refreshMatrix } = useEdits()
-  const { user } = useAuth()
-  const isAdmin = user?.role === 'admin'
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'month' | 'days'>(MONTH_RE.test(value) ? 'month' : 'days')
   const today = ymd(new Date())
@@ -119,7 +116,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
   const fixedTabs = MONTH_RE.test(value) ? snaps.filter((x) => x.tab && x.fixed && x.period === value).length : 0
   const exactFixed = fixedCities.length > 0
   const targets: ['Алматы' | 'Астана', 'astana' | undefined][] = city === 'Астана' ? [['Астана', 'astana']] : city === 'Алматы' ? [['Алматы', undefined]] : [['Алматы', undefined], ['Астана', 'astana']]
-  const canFix = MATRIX_SNAPSHOTS && isAdmin && MONTH_RE.test(value) && value <= thisMonth
+  const canFix = MATRIX_SNAPSHOTS && MONTH_RE.test(value) && value <= thisMonth
   const cityName = (t: string) => t === 'astana' ? 'Астана' : 'Алматы'
 
   const doLoad = async () => {
@@ -138,7 +135,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
       ...(fresh?.tabs ?? []).filter((x) => inRange(x.period)).map((x) => ({ period: x.period, label: `${x.periodLabel} (${x.tab})`, tab: x.tab as string | undefined })),
     ] : []
     const who = targets.map(([n]) => n).join(' и ')
-    const text = `Зафиксировать матрицу за ${periodTitle(value)} (${who})?\n\nСохранятся плановые цены, названия, товары, поставщики и кто на что назначен — как сейчас в матрице программы (последнее «Обновить»; если Google-таблицу с тех пор меняли — сначала нажмите «Обновить»). Привязки остаются в Справочниках, закупки из iiko обновляются как обычно.` +
+    const text = `Зафиксировать матрицу за ${periodTitle(value)} (${who})?\n\nСохранятся плановые цены, названия, товары, поставщики и кто на что назначен — как сейчас в матрице программы (если Google-таблицу меняли — сначала «Обновить из таблицы» в «Фиксации матрицы»). Привязки остаются в Справочниках, закупки из iiko обновляются как обычно.` +
       (exactFixed ? '\n\nЗа этот месяц матрица уже зафиксирована — она заменится сегодняшней.' : '') +
       (inside.length ? `\n\nВнутри месяца есть фиксации за отрезки:\n${inside.map((x) => '• ' + x.label).join('\n')}\nОни будут удалены — их заменит месячная.` : '')
     if (!window.confirm(text)) return
@@ -253,7 +250,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
               </div>
             )}
             <div className="flex gap-2 pt-1">
-              <button onClick={doLoad} disabled={working || need.length > 4} title={need.length > 4 ? 'За раз загружается до 4 месяцев — выберите период короче' : `Загрузить закупки из iiko за месяц(ы) этого периода (${city || 'все города'}) и прочитать названия из таблицы`}
+              <button onClick={doLoad} disabled={working || need.length > 4} title={need.length > 4 ? 'За раз загружается до 4 месяцев — выберите период короче' : `Загрузить закупки из iiko за месяц(ы) этого периода (${city || 'все города'}) `}
                 className="btn h-9 flex-1 border border-ink-600 bg-ink-900/60 text-xs text-fg-100 hover:border-ink-500 disabled:opacity-50">
                 <ISync className={busy === 'load' ? 'animate-spin' : ''} width={13} height={13} />{have.length ? 'Обновить из iiko' : 'Загрузить из iiko'}{city ? ` (${city})` : ''}
               </button>
@@ -264,7 +261,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
                 </button>
               )}
             </div>
-            {MATRIX_SNAPSHOTS && isAdmin && !MONTH_RE.test(value) && <p className="text-[11px] text-fg-500">Матрица фиксируется за целый месяц — выберите его на вкладке «Месяц».</p>}
+            {MATRIX_SNAPSHOTS && !MONTH_RE.test(value) && <p className="text-[11px] text-fg-500">Матрица фиксируется за целый месяц — выберите его на вкладке «Месяц».</p>}
             {busy && updateStep && <p className="text-[11px] text-fg-400">{updateStep}</p>}
             {busy === 'fix' && <p className="text-[11px] text-fg-400">Фиксирую матрицу…</p>}
             {msg && <p className={`text-[11px] ${msg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{msg.text}</p>}

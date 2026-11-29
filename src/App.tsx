@@ -26,7 +26,7 @@ const NAV: { id: PageId; label: string; icon: (p: any) => JSX.Element; hint: str
   { id: 'pricecheck', label: 'Проверка цен', icon: IScale, hint: 'План против факта' },
   ...(DYNAMICS ? [{ id: 'dynamics' as const, label: 'Динамика цен', icon: IChart, hint: 'История цены по позициям' }] : []),
   { id: 'data', label: 'Справочники', icon: IDatabase, hint: 'Компании, товары, точки' },
-  { id: 'iiko', label: 'Фиксация матрицы', icon: ISync, hint: 'Матрица и цены за месяц', adminOnly: true },
+  { id: 'iiko', label: 'Фиксация матрицы', icon: ISync, hint: 'Матрица и цены за месяц' },
   { id: 'users', label: 'Команда', icon: IUser, hint: 'Пользователи вашей сети', adminOnly: true },
 ]
 
@@ -175,7 +175,7 @@ export default function App() {
           <header className="shrink-0 border-b border-ink-700/50 bg-ink-950">
             {matchingIsStale && (
               <div className="border-b border-warn/30 bg-warn/10 px-8 py-1.5 text-center text-[11px] font-medium text-warn">
-                План-цены ещё не загружены: подключите Google-таблицу и нажмите «Обновить» в Проверке цен — тогда появится сверка с матрицей.
+                План-цены ещё не загружены: подключите Google-таблицу и нажмите «Обновить из таблицы» в «Фиксации матрицы» — тогда появится сверка с матрицей.
               </div>
             )}
             {datasetPartial && (
