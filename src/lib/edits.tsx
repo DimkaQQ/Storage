@@ -152,35 +152,51 @@ const VENUE_FIELD_LABELS: Record<keyof VenuePatch, string> = { city: 'город
  * "Справочники" — название компании как её видит iiko, название точки,
  * само iiko-название товара — а не внутренние нормализованные ключи.
  */
-function describeCatalogChanges(baseline: CatalogFields, current: CatalogFields): string[] {
-  const out: string[] = []
+/** Одна несохранённая правка Справочников: что показать человеку и какие ключи откатить, если её отменить. */
+export interface CatalogChange {
+  id: string
+  group: 'Компании' | 'Товары' | 'Точки'
+  title: string              // кто/что: «Компания "ИП Azik Trade"», «Сирена · Уксус яблочный»
+  before: string             // было (человеческим языком; '' — ничего)
+  after: string              // станет
+  refs: { field: keyof CatalogFields | 'pending'; key: string }[]
+  targets?: string[]         // для привязок товаров: «ресторан::поставщик::товар матрицы» (норм.) — какие строки Товаров она задевает
+}
+const linkTarget = (l?: ProductLink | null) => (l && l.targetProduct ? `«${l.targetProduct}»` : '')
+const nrm = (x: string) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase()
+/** Строки Товаров (ресторан::поставщик::товар матрицы), которые задевает изменение привязки с ключом key */
+const linkTargets = (key: string, ...ls: (ProductLink | null | undefined)[]) => {
+  const [r, sup] = key.split('::')
+  // отвязка (пустая цель) задевает строку с тем же названием, что и само название из iiko
+  return [...new Set(ls.filter((l): l is ProductLink => !!l).map((l) => `${r}::${sup}::${nrm(l.targetProduct || l.rawProduct)}`))]
+}
+function describeCatalogChanges(baseline: CatalogFields, current: CatalogFields): CatalogChange[] {
+  const out: CatalogChange[] = []
   for (const k of diffKeys(baseline.supplierRenames, current.supplierRenames)) {
-    const next = current.supplierRenames[k]
-    out.push(next ? `Компания «${k}»: название из матрицы → «${next}»` : `Компания «${k}»: переименование снято`)
+    out.push({ id: `sr:${k}`, group: 'Компании', title: `Компания «${k}»`, before: baseline.supplierRenames[k] ? `подпись «${baseline.supplierRenames[k]}»` : 'без своей подписи', after: current.supplierRenames[k] ? `подпись «${current.supplierRenames[k]}»` : 'без своей подписи', refs: [{ field: 'supplierRenames', key: k }] })
   }
   for (const k of diffKeys(baseline.venueOverrides, current.venueOverrides)) {
-    const next = current.venueOverrides[k]
-    if (!next) { out.push(`Точка «${k}»: правки сброшены`); continue }
-    const fields = (Object.keys(next) as (keyof VenuePatch)[]).map((f) => VENUE_FIELD_LABELS[f]).join(', ')
-    out.push(`Точка «${k}»: изменено (${fields || '—'})`)
+    const was = baseline.venueOverrides[k], next = current.venueOverrides[k]
+    // только поля, которые реально поменялись; пустое = значение по умолчанию (из iiko / по совпадению названий)
+    const fields = (Object.keys(VENUE_FIELD_LABELS) as (keyof VenuePatch)[]).filter((f) => (was?.[f] || '') !== (next?.[f] || ''))
+    const show = (v?: VenuePatch) => fields.map((f) => `${VENUE_FIELD_LABELS[f]}: ${v?.[f] || 'по умолчанию'}`).join(', ') || 'по умолчанию'
+    out.push({ id: `vo:${k}`, group: 'Точки', title: `Точка «${k}»`, before: show(was), after: show(next), refs: [{ field: 'venueOverrides', key: k }] })
   }
   for (const k of diffKeys(baseline.newVenues, current.newVenues))
-    out.push(current.newVenues[k] ? `Добавлена новая точка «${k}»` : `Удалена добавленная точка «${k}»`)
+    out.push({ id: `nv:${k}`, group: 'Точки', title: `Точка «${k}»`, before: baseline.newVenues[k] ? 'добавлена вручную' : 'нет', after: current.newVenues[k] ? 'добавлена вручную' : 'удалена', refs: [{ field: 'newVenues', key: k }] })
   for (const k of diffKeys(baseline.acknowledgedSuppliers, current.acknowledgedSuppliers))
-    out.push(current.acknowledgedSuppliers[k] ? `Компания «${k}»: подтверждена как новый поставщик` : `Компания «${k}»: возвращена в «Нет в справочнике»`)
+    out.push({ id: `ak:${k}`, group: 'Компании', title: `Компания «${k}»`, before: baseline.acknowledgedSuppliers[k] ? 'подтверждена как новая' : 'нет в справочнике', after: current.acknowledgedSuppliers[k] ? 'подтверждена как новая' : 'нет в справочнике', refs: [{ field: 'acknowledgedSuppliers', key: k }] })
   const linkKeys = diffKeys(baseline.productLinks, current.productLinks)
-  // Снятия и отвязки показываем всегда поштучно; массовые новые привязки («Зафиксировать связи») — одной строкой
-  const addedKeys = linkKeys.filter((k) => current.productLinks[k]?.targetProduct)
-  const bulk = addedKeys.length > 30
-  if (bulk) out.push(`Привязок товаров добавлено/изменено: ${addedKeys.length} (в т.ч. «Зафиксировать связи»)`)
-  for (const k of bulk ? linkKeys.filter((k) => !current.productLinks[k]?.targetProduct) : linkKeys) {
-    const next = current.productLinks[k]
-    out.push(!next ? `Товар: привязка снята` : !next.targetProduct ? `Товар «${next.rawProduct}» (${next.restaurant}): отвязан от матрицы` : `Товар «${next.rawProduct}» (${next.restaurant}): привязан к «${next.targetProduct}»`)
+  // массовые изменения (тысячи привязок после заморозки) — одной строкой, отменяются целиком
+  if (linkKeys.length > 200) {
+    out.push({ id: 'pl:bulk', group: 'Товары', title: `Привязки товаров: ${linkKeys.length}`, before: '', after: 'изменены разом', refs: linkKeys.map((key) => ({ field: 'productLinks' as const, key })) })
+  } else for (const k of linkKeys) {
+    const was = baseline.productLinks[k], next = current.productLinks[k], l = next ?? was
+    out.push({ id: `pl:${k}`, group: 'Товары', title: l ? `${l.restaurant} · ${l.rawProduct}` : 'Товар', before: linkTarget(was) || (was ? 'отвязан' : 'без привязки'), after: linkTarget(next) || (next ? 'отвязан' : 'без привязки'), refs: [{ field: 'productLinks', key: k }], targets: linkTargets(k, was, next) })
   }
   for (const k of diffKeys(baseline.supplierLinks, current.supplierLinks)) {
-    const next = current.supplierLinks[k]
-    const raw = (next ?? baseline.supplierLinks[k])
-    out.push(next ? `Компания «${raw.rawSupplier}» (${raw.restaurant}): привязана к «${next.canon}»` : `Компания «${raw?.rawSupplier ?? k}» (${raw?.restaurant ?? ''}): привязка снята`)
+    const was = baseline.supplierLinks[k], next = current.supplierLinks[k], l = next ?? was
+    out.push({ id: `sl:${k}`, group: 'Компании', title: l ? `Компания «${l.rawSupplier}» · ${l.restaurant}` : `Компания ${k}`, before: was ? `→ «${was.canon}»` : 'без привязки', after: next ? `→ «${next.canon}»` : 'без привязки', refs: [{ field: 'supplierLinks', key: k }] })
   }
   return out
 }
@@ -277,9 +293,12 @@ interface Ctx {
   // сервер. saveCatalog шлёт их все разом и возвращает, подтвердил ли
   // сервер все операции.
   catalogDirty: boolean
-  catalogChanges: string[]
+  catalogChanges: CatalogChange[]
   savingCatalog: boolean
   saveCatalog: () => Promise<boolean>
+  revertCatalog: (refs: CatalogChange['refs']) => void   // отменить выбранные несохранённые правки (вернуть как было до них)
+  revertAllCatalog: () => void                            // отменить все несохранённые правки Справочников
+  lastSavedAt: number | null
 }
 
 const EditsContext = createContext<Ctx | null>(null)
@@ -368,12 +387,38 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // отдельно, тем же текстом, что и у уже применённых. null-значение —
   // снятие СУЩЕСТВУЮЩЕЙ привязки, у которой нет под рукой rawProduct —
   // показываем общей фразой.
-  const pendingChanges = useMemo(() => [...pendingProductLinks.values()].map((v) =>
-    v ? `Товар «${v.rawProduct}» (${v.restaurant}): привязан к «${v.targetProduct}»` : 'Товар: привязка снята',
-  ), [pendingProductLinks])
+  const pendingChanges = useMemo((): CatalogChange[] => [...pendingProductLinks.entries()].map(([key, v]) => {
+    const was = edits.productLinks[key]
+    const l = v ?? was
+    return { id: `pp:${key}`, group: 'Товары', title: l ? `${l.restaurant} · ${l.rawProduct}` : 'Товар', before: linkTarget(was) || (was ? 'отвязан' : 'без привязки'), after: linkTarget(v) || (v ? 'отвязан' : 'без привязки'), refs: [{ field: 'pending', key }], targets: linkTargets(key, was, v) }
+  }), [pendingProductLinks, edits.productLinks])
   const catalogChanges = useMemo(() =>
     [...describeCatalogChanges(catalogBaseline, pickCatalog(edits)), ...pendingChanges],
   [catalogBaseline, edits, pendingChanges])
+  // Отмена несохранённого: поле возвращается к последнему сохранённому (baseline). Сохранённое этим не откатывается.
+  const revertCatalog = useCallback((refs: CatalogChange['refs']) => {
+    if (savingCatalog) return // идёт сохранение: снимок уже отправлен, откат разошёлся бы с сервером
+    const pend = refs.filter((r) => r.field === 'pending').map((r) => r.key)
+    if (pend.length) setPendingProductLinks((prev) => { const m = new Map(prev); for (const k of pend) m.delete(k); return m })
+    const rest = refs.filter((r) => r.field !== 'pending') as { field: keyof CatalogFields; key: string }[]
+    if (!rest.length) return
+    updateEdits((e) => {
+      const next: Edits = { ...e }
+      for (const { field, key } of rest) {
+        const map = { ...(next[field] as Record<string, unknown>) }
+        const base = (catalogBaseline[field] as Record<string, unknown>)[key]
+        if (base === undefined) delete map[key]; else map[key] = base
+        ;(next as any)[field] = map
+      }
+      return next
+    })
+  }, [catalogBaseline, updateEdits, savingCatalog])
+  const revertAllCatalog = useCallback(() => {
+    if (savingCatalog) return
+    setPendingProductLinks(new Map())
+    updateEdits((e) => ({ ...e, ...catalogBaseline }))
+  }, [catalogBaseline, updateEdits, savingCatalog])
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null)
 
   // Ручное сохранение — раз эти правки больше не улетают на сервер сами
   // по себе, случайно закрытая вкладка/обновление страницы молча теряла
@@ -408,7 +453,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
       }
       const ok = await pushCatalogDiff(catalogBaseline, current)
       reportOpResult(ok)
-      if (ok) setCatalogBaseline(current)
+      if (ok) { setCatalogBaseline(current); setLastSavedAt(Date.now()) }
       return ok
     } finally {
       setSavingCatalog(false)
@@ -872,7 +917,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setAmbiguousChoice,
     reset, replaceAll, undo, canUndo,
     saveError,
-    catalogDirty, catalogChanges, savingCatalog, saveCatalog,
+    catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,
   }
   return <EditsContext.Provider value={value}>{children}</EditsContext.Provider>
 }

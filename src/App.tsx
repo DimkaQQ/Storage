@@ -66,7 +66,7 @@ export default function App() {
   })
   // Город — только в Проверке цен: сужает и список точек, и таблицу (город точки — Справочники → Точки)
   const [cityPricecheck, setCityPricecheck] = useState<string | null>(null)
-  const { rows: allRows, period, periodKey, periods, setPeriod, restaurants, matchingIsStale, matrixPriceLabel, saveError, datasetPartial, setAllPeriods } = useEdits()
+  const { rows: allRows, period, periodKey, periods, setPeriod, restaurants, matchingIsStale, matrixPriceLabel, saveError, datasetPartial, setAllPeriods, catalogChanges } = useEdits()
   // Справочники — база названий и привязок: месяц там ни при чём. Пока открыта эта страница, весь набор данных — закупки ВСЕХ загруженных
   // месяцев и обоих городов; уходим со страницы — возвращается открытый месяц. (Страницы остаются смонтированными, поэтому следим за page.)
   useEffect(() => { setAllPeriods(page === 'data') }, [page, setAllPeriods])
@@ -226,6 +226,13 @@ export default function App() {
           </header>
 
           <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
+            {page !== 'data' && catalogChanges.length > 0 && (
+              <div className="mb-4 flex items-center gap-3 rounded-xl border border-warn/30 bg-warn/[0.06] px-4 py-2.5 text-sm">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-warn" />
+                <span className="text-fg-100">В Справочниках есть несохранённые изменения: {catalogChanges.length}</span>
+                <button onClick={() => goTo('data')} className="ml-auto font-medium text-brand-300 hover:text-brand-200">Открыть и сохранить</button>
+              </div>
+            )}
             {/* Каждая посещённая страница остаётся смонтированной — просто
                 прячется, пока открыта другая (см. комментарий у visited
                 выше). Suspense у каждой свой, чтобы загрузка чанка ЕЩЁ не

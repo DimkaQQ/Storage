@@ -1,18 +1,19 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fmt, plural, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, anySupplierAlias, supplierAliasFor, isExcludedPair } from '../lib/data'
-import { useEdits } from '../lib/edits'
+import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, anySupplierAlias, supplierAliasFor, isExcludedPair } from '../lib/data'
+import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth } from '../lib/auth'
-import { syncMatrix, fetchPeriods, fetchDataset } from '../lib/api'
+import { fetchPeriods, fetchDataset } from '../lib/api'
 import { rankSimilar } from '../lib/fuzzy'
 import { Section, InfoTip, Checkbox } from '../components/ui'
 import { EditableText } from '../components/EditableCell'
 import ProductLabelSuggest from '../components/ProductLabelSuggest'
 import HoverName from '../components/HoverName'
-import { ISearch, IFilter, IChevron, IReset, IUndo, IStore, IDatabase, IPin, ICheck, ISync } from '../components/icons'
+import { ISearch, IFilter, IChevron, IReset, IStore, IDatabase, IPin, ICheck, IAlert } from '../components/icons'
+import { UnsavedBar, ChangesDialog } from '../components/UnsavedChanges'
 
 type Tab = 'suppliers' | 'products' | 'venues'
-type SupplierFilter = 'all' | 'new'
+type SupplierFilter = 'all' | 'new' | 'changed'
 
 /**
  * Мгновенная подсказка по наведению (портал, та же механика, что у InfoTip/
@@ -60,52 +61,47 @@ function HoverTip({ text, children }: { text: string; children: ReactNode }) {
 export default function DataEditor() {
   const {
     edits, rows, renameSupplier, setVenue,
-    acknowledgeSupplier, unacknowledgeSupplier, setProductLink, setProductLinks, pendingProductLinks, stageProductLink, undo, canUndo,
-    suppliers: suppliersBase, restaurants, matching: matchingBase, refreshMatrix, setSupplierLinks, manualMode, enableManualMode, status,
-    catalogDirty, catalogChanges, savingCatalog, saveCatalog,
+    acknowledgeSupplier, unacknowledgeSupplier, setProductLink, setProductLinks, pendingProductLinks, stageProductLink,
+    suppliers: suppliersBase, restaurants, matching: matchingBase, setSupplierLinks, manualMode, enableManualMode, status,
+    catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,
   } = useEdits()
   // матрица + ручные привязки поставщиков из программы (см. withSupplierLinks в lib/data.ts)
   const matching = useMemo(() => withSupplierLinks(matchingBase, edits, manualMode), [matchingBase, edits.supplierLinks, edits.venueOverrides, manualMode])
-  // "N правок" — раньше было просто число без объяснений; теперь клик по
-  // чипу раскрывает список, какая именно строка поменялась (см.
-  // catalogChanges в lib/edits.tsx).
-  const [changesOpen, setChangesOpen] = useState(false)
-  const changesRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!changesOpen) return
-    const h = (e: MouseEvent) => { if (changesRef.current && !changesRef.current.contains(e.target as Node)) setChangesOpen(false) }
-    document.addEventListener('mousedown', h)
-    return () => document.removeEventListener('mousedown', h)
-  }, [changesOpen])
-  // "Обновить" — перечитать матрицу прямо из Google-таблицы (например,
-  // если там только что поправили название компании/товара), без захода в
-  // Настройки iiko. Дёргаем оба региона сразу — Астана может быть ещё не
-  // настроена (googleSheetId пуст), тогда её sync просто вернёт ok:false
-  // с понятным сообщением, это не ошибка, которую нужно показывать, если
-  // Алматы при этом обновилась нормально.
-  const [matrixSyncing, setMatrixSyncing] = useState(false)
-  const [matrixSyncMsg, setMatrixSyncMsg] = useState<string | null>(null)
-  // Неоднозначности из самой Google-таблицы (одна и та же пара
-  // поставщик+товар записана несколько раз под разными ценами — см.
-  // matching.ambiguous в data.ts) больше не разбираются тут общим
-  // списком — теперь это видно и решается прямо в Проверке цен, на
-  // конкретной закупке этого периода (см. AmbiguousPicker в
-  // PriceCheck.tsx), а не одним выбором "навсегда" для всей сети.
-  const refreshFromMatrix = async () => {
-    // «Обновить» — только названия (листы, поставщики, товары, новые строки); цены зафиксированных периодов не меняются (их фиксируют в Цены на период)
-    setMatrixSyncing(true); setMatrixSyncMsg(null)
-    // по очереди, не параллельно: защита от одинаковых названий вкладок сверяет
-    // города по уже сохранённой матрице, второй синк должен видеть первый
-    const almaty = await syncMatrix('almaty')
-    const astana = await syncMatrix('astana')
-    await refreshMatrix()
-    setMatrixSyncing(false)
-    const skipped = [...(almaty.conflicts ?? []), ...(astana.conflicts ?? [])]
-    const failed = [!almaty.ok && almaty.message && `Алматы: ${almaty.message}`, !astana.ok && astana.message && !/ID таблицы/.test(astana.message) && `Астана: ${astana.message}`].filter(Boolean)
-    setMatrixSyncMsg(almaty.ok || astana.ok
-      ? 'Обновлено' + (failed.length ? ` · не обновилось — ${failed.join('; ')}` : '') + (skipped.length ? ` · пропущены вкладки с занятым названием: ${skipped.join(', ')} — переименуйте в таблице` : '')
-      : (almaty.message || astana.message || 'Не удалось обновить'))
+  // Несохранённые правки: окно «было → станет» (UnsavedChanges.tsx) и индекс «какие строки таблиц они задевают» —
+  // для пометки «изменено · отменить» прямо в строке и для фильтра «Изменённые»
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const changeIdx = useMemo(() => {
+    const sup = new Map<string, CatalogChange[]>(), ven = new Map<string, CatalogChange[]>(), unm = new Map<string, CatalogChange[]>(), tgt = new Map<string, CatalogChange[]>()
+    const add = (m: Map<string, CatalogChange[]>, k: string, c: CatalogChange) => { const a = m.get(k) ?? []; if (!a.includes(c)) a.push(c); m.set(k, a) }
+    for (const c of catalogChanges) {
+      for (const r of c.refs) {
+        if (r.field === 'supplierRenames' || r.field === 'acknowledgedSuppliers') add(sup, norm(r.key), c)
+        else if (r.field === 'supplierLinks') add(sup, r.key.split('::').slice(1).join('::'), c)
+        else if (r.field === 'venueOverrides' || r.field === 'newVenues') add(ven, r.key, c)
+        else add(unm, r.key, c)
+      }
+      for (const t of c.targets ?? []) add(tgt, t, c)
+    }
+    return { sup, ven, unm, tgt }
+  }, [catalogChanges])
+  // правки компании; при выбранной точке — только привязки этой точки (иначе «отменить» задело бы и другие точки)
+  const supplierChanged = (name: string): CatalogChange['refs'] => {
+    const pre = editorRestaurant ? `${norm(matchRestaurant(edits, editorRestaurant))}::` : ''
+    return (changeIdx.sup.get(norm(name)) ?? []).flatMap((c) => c.refs).filter((r) =>
+      r.field === 'supplierLinks' ? r.key.split('::').slice(1).join('::') === norm(name) && (!pre || r.key.startsWith(pre))
+        : (r.field === 'supplierRenames' || r.field === 'acknowledgedSuppliers') && norm(r.key) === norm(name))
   }
+  // правки одной строки «Закупки нет в матрице» — только её ключ (массовая правка на сотни привязок целиком не откатывается)
+  const unmatchedChanged = (key: string): CatalogChange['refs'] => (changeIdx.unm.get(key) ?? []).flatMap((c) => c.refs).filter((r) => r.key === key)
+  const rowTargetKey = (r: { restaurantNorm: string; supplierNorm: string; productSegment: string }) => `${r.restaurantNorm}::${r.supplierNorm}::${r.productSegment}`
+  // «изменено · отменить» — отменяет только несохранённые изменения этой строки
+  const ChangedMark = ({ refs }: { refs: CatalogChange['refs'] }) => refs.length ? (
+    <button onClick={() => revertCatalog(refs)} disabled={savingCatalog} title="Отменить несохранённое изменение этой строки"
+      className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-brand-300 hover:text-bad">
+      <span className="h-1.5 w-1.5 rounded-full bg-brand-400" />изменено · отменить
+    </button>
+  ) : null
+  const changedBar = (on: boolean) => on ? <span className="absolute inset-y-1.5 left-0 w-[3px] rounded-r bg-brand-400" /> : null
   // Подсказки автопоиска (Компании/Товары) должны предлагать то, что уже
   // реально известно, даже когда включён тестовый режим "без матрицы" —
   // там `matching` подменяется на пустую специально, чтобы показать
@@ -148,6 +144,7 @@ export default function DataEditor() {
   const [unmatchedOpen, setUnmatchedOpen] = useState(false)
   // «Без названия в iiko» — тоже свёрнута по умолчанию, по тем же причинам.
   const [noNameOnly, setNoNameOnly] = useState(false)  // «Без названия в iiko» — показать только строки с пустой колонкой E
+  const [pChangedOnly, setPChangedOnly] = useState(false) // Товары: только строки с несохранёнными изменениями
   const [filterSection, setFilterSection] = useState<'restaurant' | 'name' | 'pack' | null>(null)
   const [excludedRestaurant, setExcludedRestaurant] = useState<Set<string>>(new Set())
   const [excludedName, setExcludedName] = useState<Set<string>>(new Set())
@@ -193,8 +190,9 @@ export default function DataEditor() {
   const suppliers = useMemo(() => {
     let list = needle ? suppliersBaseEffective.filter((s) => s.name.toLowerCase().includes(needle)) : suppliersBaseEffective
     if (sFilter === 'new') list = list.filter((s) => isUnresolved(s.name))
+    if (sFilter === 'changed') list = list.filter((s) => supplierChanged(s.name).length > 0)
     return list
-  }, [needle, edits.acknowledgedSuppliers, sFilter, suppliersBaseEffective, matching])
+  }, [needle, edits.acknowledgedSuppliers, sFilter, suppliersBaseEffective, matching, changeIdx, editorRestaurant, edits.venueOverrides])
 
   // norm(каноническое название поставщика) -> отображаемое написание — то же
   // сопоставление, что строит computeRows в data.ts, нужно здесь отдельно
@@ -631,8 +629,10 @@ export default function DataEditor() {
   // применяются: editorRestaurant (верхнеуровневый выбор точки) и needle
   // (тот же поиск, что и у Товаров) сужают список точно так же, как сами
   // Товары.
-  const unmatchedRows = useMemo(() => {
+  // все закупки «нет в матрице» точки (без поиска) — для плитки «Требует внимания»; поиск — отдельно ниже
+  const unmatchedAll = useMemo(() => {
     const groups = new Map<string, UnmatchedRow>()
+    const hay = new Map<string, string>()
     for (const r of rows) {
       if (r.unit == null || r.status !== 'nomatrix') continue
       if (editorRestaurant && r.restaurant !== editorRestaurant) continue
@@ -640,9 +640,6 @@ export default function DataEditor() {
       // И сырое название (как в iiko), и каноническое (как в матрице) —
       // переход "Товары →" из Компаний передаёт сюда каноническое, а сам
       // человек может искать и тем и другим текстом.
-      if (needle && !r.restaurant.toLowerCase().includes(needle) && !r.supplier.toLowerCase().includes(needle) &&
-        !supplierCanon.toLowerCase().includes(needle) &&
-        !r.productRaw.toLowerCase().includes(needle) && !(r.pack || '').toLowerCase().includes(needle)) continue
       const supplierNorm = norm(supplierCanon)
       const key = `${norm(matchRestaurant(edits, r.restaurant))}::${supplierNorm}::${norm(r.productRaw)}::${r.pack ? normPack(r.pack) : ''}`
       let g = groups.get(key)
@@ -659,9 +656,11 @@ export default function DataEditor() {
         groups.set(key, g)
       }
       g.count++
+      hay.set(key, `${hay.get(key) ?? ''}\n${r.restaurant}\n${r.supplier}\n${supplierCanon}\n${r.productRaw}\n${r.pack || ''}`.toLowerCase())
     }
-    return [...groups.values()]
-  }, [rows, matching, editorRestaurant, needle, edits.venueOverrides])
+    return { list: [...groups.values()], hay }
+  }, [rows, matching, editorRestaurant, edits.venueOverrides])
+  const unmatchedRows = useMemo(() => needle ? unmatchedAll.list.filter((g) => (unmatchedAll.hay.get(g.key) ?? '').includes(needle)) : unmatchedAll.list, [unmatchedAll, needle])
 
   // Строки матрицы без названия в iiko (столбец E пуст) теперь живут в общем списке Товаров
   // с пустым полем «Название из iiko» (MatrixRow.noName) — человек сам вписывает название.
@@ -719,8 +718,9 @@ export default function DataEditor() {
     }
     if (editorRestaurant) list = list.filter((r) => r.restaurant === editorRestaurant)
     if (noNameOnly) list = list.filter((r) => r.noName)
+    if (pChangedOnly) list = list.filter((r) => changeIdx.tgt.has(rowTargetKey(r)))
     return list
-  }, [needle, noNameOnly, matrixRows, excludedRestaurant, excludedName, excludedPack, matchedRawNamesByKey, editorRestaurant])
+  }, [needle, noNameOnly, pChangedOnly, changeIdx, matrixRows, excludedRestaurant, excludedName, excludedPack, matchedRawNamesByKey, editorRestaurant])
 
   const activeFilterDims = (excludedRestaurant.size ? 1 : 0) + (excludedName.size ? 1 : 0) + (excludedPack.size ? 1 : 0)
   const resetAllFilters = () => { setExcludedRestaurant(new Set()); setExcludedName(new Set()); setExcludedPack(new Set()) }
@@ -800,95 +800,78 @@ export default function DataEditor() {
               <InfoTip text="Здесь сверяем названия компаний, товаров и точек: как они приходят из iiko — и как записаны в матрице план-цен." />
             </div>
             <p className="mt-0.5 max-w-2xl text-xs text-fg-500">
-              Правки держатся только у вас в браузере, пока не нажмёте «Сохранить» — тогда они уйдут на сервер и станут видны всем.
+              Здесь связываются названия из iiko с матрицей: компании, товары и точки. Изменения видите только вы, пока не нажмёте «Сохранить» внизу страницы.
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          {catalogChanges.length > 0 && (
-            <div className="relative" ref={changesRef}>
-              <button
-                onClick={() => setChangesOpen((v) => !v)}
-                title="Показать, что именно изменилось"
-                className="chip border-brand-500/40 bg-brand-500/10 text-brand-300 hover:bg-brand-500/20"
-              >
-                {fmt(catalogChanges.length)} {plural(catalogChanges.length, 'правка', 'правки', 'правок')}
-                <IChevron width={11} height={11} className={`transition-transform ${changesOpen ? 'rotate-90' : ''}`} />
-              </button>
-              {changesOpen && (
-                <div className="animate-scale-in absolute left-0 z-30 mt-2 max-h-80 w-96 overflow-y-auto rounded-xl border border-ink-700 bg-ink-850 p-2 text-left shadow-card">
-                  <ul className="space-y-0.5">
-                    {catalogChanges.map((c, i) => (
-                      <li key={i} className="rounded-md px-2 py-1.5 text-xs text-fg-200">{c}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!(realMatching.tabsByTarget?.astana?.length) && (
+            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Вкладки таблицы Астаны ещё не прочитаны: нажмите «Обновить» в Проверке цен">Таблица Астаны не загружена</span>
           )}
-          {catalogDirty && !savingCatalog && (
-            <span className="chip border-warn/30 bg-warn/10 text-warn">Есть несохранённое</span>
+          {!!realMatching.tabsByTarget && !realMatching.tabTitles && (
+            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Нажмите «Обновить» в Проверке цен, чтобы названия вкладок стали как в таблице">Названия вкладок устарели</span>
           )}
-          {matrixSyncMsg && (
-            <span className={`chip ${matrixSyncMsg === 'Обновлено' ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>{matrixSyncMsg}</span>
+          {catalogDirty || savingCatalog ? (
+            <button onClick={() => setReviewOpen(true)} className="chip border-warn/40 bg-warn/10 text-warn hover:bg-warn/20" title="Показать, что изменено и не сохранено">
+              <span className="h-1.5 w-1.5 rounded-full bg-warn" /> Не сохранено: {fmt(catalogChanges.length)} · посмотреть
+            </button>
+          ) : (
+            <span className="chip border-good/30 bg-good/10 text-good"><ICheck width={12} height={12} /> {lastSavedAt ? `Сохранено в ${new Date(lastSavedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}` : 'Все изменения сохранены'}</span>
           )}
-          {!matrixSyncMsg && !(realMatching.tabsByTarget?.astana?.length) && (
-            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Вкладки таблицы Астаны не загружены: Настройки iiko → таблица Астаны → ID таблицы → «Обновить»">Таблица Астаны не загружена</span>
-          )}
-          {!matrixSyncMsg && !!realMatching.tabsByTarget && !realMatching.tabTitles && (
-            <span className="chip border-warn/40 bg-warn/10 text-warn" title="Нажмите «Обновить», чтобы названия вкладок были как в таблице">Нужно «Обновить»</span>
-          )}
-          <button
-            onClick={refreshFromMatrix}
-            disabled={matrixSyncing}
-            title="Перечитать названия из Google-таблицы (листы, поставщики, товары). Цены зафиксированных периодов не меняются"
-            className="btn h-10 border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 disabled:opacity-60"
-          ><ISync width={16} height={16} className={matrixSyncing ? 'animate-spin' : ''} /> {matrixSyncing ? 'Обновляю…' : 'Обновить'}</button>
-          <button
-            onClick={undo}
-            disabled={!canUndo}
-            title="Отменить последнее изменение"
-            className="btn h-10 border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 disabled:opacity-40"
-          ><IUndo width={16} height={16} /> Отменить</button>
-          <button
-            onClick={saveCatalog}
-            disabled={!catalogDirty || savingCatalog}
-            title="Отправить правки компаний/точек/привязок на сервер"
-            className="btn h-10 bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-50"
-          ><ICheck width={16} height={16} /> {savingCatalog ? 'Сохраняю…' : 'Сохранить'}</button>
         </div>
       </div>
 
       <Section title={undefined} right={undefined}>
-        {/* Точка — общий фильтр для Компаний и Товаров (в т.ч. «Нет в
-            матрице»); выбор здесь не трогает тестовый режим "без матрицы"
-            выше и не зависит от чек-листа "Ресторан" в фильтре Товаров —
-            оба применяются вместе. */}
-        {tab !== 'venues' && (
-          <div className="mb-3 flex items-center gap-2">
-            <IPin width={14} height={14} className="shrink-0 text-fg-500" />
-            <div className="relative">
-              <select
-                value={editorRestaurant}
-                onChange={(e) => { setEditorRestaurant(e.target.value); setQ(''); setLimit(60) }}
-                className="appearance-none rounded-md border border-ink-600 bg-ink-900/60 px-2 py-1.5 pr-8 text-sm text-fg-100 focus:border-brand-500 focus:outline-none"
-              >
-                <option value="">Все точки</option>
-                {restaurants.map((r) => <option key={r.name} value={r.name}>{r.name}</option>)}
-              </select>
-              <IChevron width={13} height={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rotate-90 text-fg-500" />
+        {/* Что требует внимания — плитки ведут на нужную вкладку с уже включённым фильтром */}
+        {(() => {
+          const tiles = [
+            { n: supplierCounts.new, title: 'Компании нет в справочнике', hint: 'привязать к поставщику матрицы или подтвердить', go: () => { setTab('suppliers'); setSFilter('new'); setQ(''); setLimit(60) } },
+            { n: unmatchedAll.list.length, title: 'Закупки нет в матрице', hint: 'привязать к товару матрицы', go: () => { setTab('products'); setUnmatchedOpen(true); setQ(''); setLimit(60) } },
+            { n: noNameCount, title: 'Строки матрицы без названия из iiko', hint: 'вписать, как товар называется в iiko', go: () => { setTab('products'); setUnmatchedOpen(false); setNoNameOnly(true); setPChangedOnly(false); setQ(''); setLimit(60) } },
+          ].filter((t) => t.n > 0)
+          return tiles.length ? (
+            <div className="mb-4">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-fg-400"><IAlert width={13} height={13} className="text-warn" /> Требует внимания{editorRestaurant ? ` · ${editorRestaurant}` : ''}</div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {tiles.map((t) => (
+                  <button key={t.title} onClick={t.go} className="group rounded-xl border border-ink-700 bg-ink-900/40 px-3 py-2.5 text-left transition-colors hover:border-warn/40 hover:bg-warn/[0.05]">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-sm text-fg-100">{t.title}</span>
+                      <span className="tabnum text-lg font-semibold text-warn">{fmt(t.n)}</span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-fg-500">{t.hint}<IChevron width={12} height={12} className="shrink-0 text-fg-600 transition-transform group-hover:translate-x-0.5" /></div>
+                  </button>
+                ))}
+              </div>
             </div>
-            {editorRestaurant && tab === 'suppliers' && (
-              <span className="text-xs text-fg-500">Клик по компании — её товары и «нет в матрице» именно для этой точки.</span>
+          ) : (
+            <div className="mb-4 flex items-center gap-2 rounded-xl border border-good/20 bg-good/[0.05] px-3 py-2 text-sm text-good"><ICheck width={14} height={14} /> Всё разобрано: все компании и закупки привязаны{editorRestaurant ? ` в «${editorRestaurant}»` : ''}</div>
+          )
+        })()}
+        {/* вкладки · точка · фильтр · поиск — одна строка */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex gap-1 rounded-lg bg-ink-800/70 p-1">
+              <button onClick={() => { setTab('suppliers'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'suppliers' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Компании ({fmt(suppliersBaseEffective.length)})</button>
+              <button onClick={() => { setTab('products'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'products' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Товары ({fmt(matrixRows.length)})</button>
+              <button onClick={() => { setTab('venues'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'venues' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Точки ({fmt(restaurants.length)})</button>
+            </div>
+            {/* Точка — общий фильтр для Компаний и Товаров (в т.ч. «Нет в матрице») */}
+            {tab !== 'venues' && (
+              <div className="relative">
+                <IPin width={14} height={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-500" />
+                <select
+                  value={editorRestaurant}
+                  onChange={(e) => { setEditorRestaurant(e.target.value); setQ(''); setLimit(60) }}
+                  className={`h-10 appearance-none rounded-lg border bg-ink-900/60 pl-8 pr-8 text-sm text-fg-100 focus:border-brand-500 focus:outline-none ${editorRestaurant ? 'border-brand-500/50' : 'border-ink-600'}`}
+                  title="Показать только эту точку"
+                >
+                  <option value="">Все точки</option>
+                  {restaurants.map((r) => <option key={r.name} value={r.name}>{r.name}</option>)}
+                </select>
+                <IChevron width={13} height={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rotate-90 text-fg-500" />
+              </div>
             )}
-          </div>
-        )}
-        {/* tabs + search */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex gap-1 rounded-lg bg-ink-800/70 p-1">
-            <button onClick={() => { setTab('suppliers'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'suppliers' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Компании ({fmt(suppliersBaseEffective.length)})</button>
-            <button onClick={() => { setTab('products'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'products' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Товары ({fmt(matrixRows.length)})</button>
-            <button onClick={() => { setTab('venues'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'venues' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Точки ({fmt(restaurants.length)})</button>
           </div>
           {/* Поиск — на любой вкладке в одном и том же месте этой группы; на
               Товарах перед ним появляется значок фильтра, слева от поиска. */}
@@ -951,8 +934,8 @@ export default function DataEditor() {
               className="flex w-full items-center gap-1.5 border-b border-purple/20 px-3 py-2 text-left"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-purple" />
-              <span className="text-xs font-medium text-purple">Нет в матрице ({fmt(unmatchedRows.length)})</span>
-              <InfoTip text="Закупки этого периода, для которых нет строки в матрице ни по прямому совпадению названия, ни по привязке. Либо это реально новый товар — его предстоит завести в самой Google-таблице («Сырьё F»); либо просто у iiko другое написание того же товара — тогда привяжите его прямо здесь, выбрав нужный товар из матрицы." align="left" />
+              <span className="text-xs font-medium text-purple">Закупки нет в матрице ({fmt(unmatchedRows.length)})</span>
+              <InfoTip text="Закупки, для которых нет строки в матрице ни по названию, ни по привязке. Если у iiko просто другое написание — выберите товар матрицы справа. Если это новый товар — его нужно завести в самой Google-таблице." align="left" />
               <IChevron width={13} height={13} className={`ml-auto shrink-0 text-purple/70 transition-transform duration-150 ${unmatchedOpen ? 'rotate-90' : ''}`} />
             </button>
             {unmatchedOpen && (
@@ -1000,9 +983,9 @@ export default function DataEditor() {
                     const notPricedHere = currentLink && !pricedFor?.has(u.restaurant)
                     return (
                       <tr key={u.key} className="row-hover hover:bg-ink-800/40">
-                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={u.restaurant} /></td>
-                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={u.supplier} /></td>
-                        <td className="td overflow-hidden text-fg-100"><HoverName text={u.product} /></td>
+                        <td className="td relative overflow-hidden text-xs text-fg-400">{changedBar(unmatchedChanged(u.key).length > 0)}<HoverName text={u.restaurant} /></td>
+                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={u.supplier} lines={2} /></td>
+                        <td className="td overflow-hidden text-fg-100"><HoverName text={u.product} lines={2} /></td>
                         <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={u.pack || '—'} /></td>
                         <td className="td text-right tabnum text-fg-500">{fmt(u.count)}</td>
                         <td className="td">
@@ -1023,9 +1006,7 @@ export default function DataEditor() {
                               if (picked) stageUnmatchedLink(u, picked.targetProduct)
                             }}
                           />
-                          {hasPending && (
-                            <div className="mt-1 text-[11px] text-brand-300">Выбрано — нажмите «Сохранить» вверху, чтобы применить.</div>
-                          )}
+                          <ChangedMark refs={unmatchedChanged(u.key)} />
                           {notPricedHere && (
                             <div className="mt-1 text-[11px] text-fg-500">
                               В матрице есть у: {[...(pricedFor ?? [])].join(', ') || '—'} — но не у «{u.restaurant}».
@@ -1045,15 +1026,17 @@ export default function DataEditor() {
           </div>
         )}
 
-        {tab === 'products' && (noNameCount > 0 || noNameOnly) && (
+        {tab === 'products' && (
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => { setNoNameOnly((v) => !v); setLimit(60) }}
-              className={`chip transition-colors ${noNameOnly ? 'border-amber-500/60 bg-amber-500/10 text-amber-400' : 'border-ink-600 text-fg-400 hover:text-fg-200'}`}
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> Без названия в iiko ({fmt(noNameCount)})
-            </button>
-            <InfoTip text="В таблице («Сырьё F») у этих строк пустая колонка «Наименования как в iiko». Они в общем списке ниже с пустым полем «Название из iiko» — впишите или выберите название, как оно приходит из iiko, и нажмите «Сохранить»: закупки с этим названием начнут притягиваться к строке. Эта привязка хранится в приложении, в саму Google-таблицу ничего не пишется." align="left" />
+            {([
+              ['all', `Все (${fmt(matrixRows.filter((r) => !editorRestaurant || r.restaurant === editorRestaurant).length)})`, !noNameOnly && !pChangedOnly, () => { setNoNameOnly(false); setPChangedOnly(false) }],
+              ['noname', `Без названия в iiko (${fmt(noNameCount)})`, noNameOnly, () => { setNoNameOnly(true); setPChangedOnly(false) }],
+              ['changed', `Изменённые (${fmt(matrixRows.filter((r) => (!editorRestaurant || r.restaurant === editorRestaurant) && changeIdx.tgt.has(rowTargetKey(r))).length)})`, pChangedOnly, () => { setPChangedOnly(true); setNoNameOnly(false) }],
+            ] as [string, string, boolean, () => void][]).map(([id, label, on, go]) => (
+              <button key={id} onClick={() => { go(); setLimit(60) }}
+                className={`chip transition-colors ${on ? 'border-brand-400 bg-brand-500/10 text-brand-300' : 'border-ink-600 text-fg-400 hover:text-fg-200'}`}>{label}</button>
+            ))}
+            <InfoTip text="«Без названия в iiko» — у строки матрицы пустая колонка «Наименования как в iiko»: впишите или выберите, как товар приходит из iiko. «Изменённые» — строки с несохранёнными изменениями. Всё это хранится в программе, в саму Google-таблицу ничего не пишется." align="left" />
           </div>
         )}
 
@@ -1062,6 +1045,7 @@ export default function DataEditor() {
             {([
               ['all', `Все (${fmt(supplierCounts.all)})`],
               ['new', `Нет в справочнике (${fmt(supplierCounts.new)})`],
+              ['changed', `Изменённые (${fmt(suppliersBaseEffective.filter((x) => supplierChanged(x.name).length > 0).length)})`],
             ] as [SupplierFilter, string][]).map(([id, label]) => (
               <button
                 key={id}
@@ -1113,11 +1097,13 @@ export default function DataEditor() {
                     const acknowledged = edits.acknowledgedSuppliers[s.name] === true
                     const supplierRename = edits.supplierRenames[s.name]
                     const duplicate = duplicateByName.get(s.name)
+                    const sChanges = supplierChanged(s.name)
                     return (
                       <tr key={s.name} className="row-hover hover:bg-ink-800/40">
-                        <td className="td overflow-hidden text-fg-400">
+                        <td className="td relative overflow-hidden text-fg-400">
+                          {changedBar(sChanges.length > 0)}
                           <span className="flex min-w-0 items-center gap-2">
-                            <IStore width={14} height={14} className="shrink-0 text-fg-600" /><HoverName text={s.name} />
+                            <IStore width={14} height={14} className="shrink-0 text-fg-600" /><HoverName text={s.name} lines={2} />
                             {editorRestaurant && (
                               <button
                                 onClick={() => { setTab('products'); setQ(supplierAliasFor(matching, matchRestaurant(edits, editorRestaurant), s.name) ?? s.name); setLimit(60); setUnmatchedOpen(true) }}
@@ -1162,10 +1148,11 @@ export default function DataEditor() {
                               <IReset width={13} height={13} /> Вернуть
                             </button>
                           ) : !canon ? (
-                            <button onClick={() => acknowledgeSupplier(s.name)} className="btn mx-auto border border-ink-600 bg-ink-800/70 px-2 py-1 text-xs text-fg-300 hover:border-good/50 hover:text-good" title="Отметить — это действительно новый поставщик (саму правку ещё нужно будет сохранить общей кнопкой «Сохранить» сверху)">
+                            <button onClick={() => acknowledgeSupplier(s.name)} className="btn mx-auto border border-ink-600 bg-ink-800/70 px-2 py-1 text-xs text-fg-300 hover:border-good/50 hover:text-good" title="Отметить: это действительно новый поставщик (сохраняется кнопкой «Сохранить» внизу)">
                               <ICheck width={12} height={12} /> Подтвердить
                             </button>
                           ) : null}
+                          <div><ChangedMark refs={sChanges} /></div>
                         </td>
                       </tr>
                     )
@@ -1192,13 +1179,15 @@ export default function DataEditor() {
                     const primary = explicitLink && matchedNames.includes(explicitLink) ? explicitLink
                       : matchedNames[0] ?? explicitLink ?? (manualMode || row.noName || isDetached(row) ? '' : fromMatrixKey)
                     const extra = matchedNames.filter((n) => n !== primary)
+                    const pChanges = changeIdx.tgt.get(rowTargetKey(row)) ?? []
                     return (
                       <tr key={row.key} className="row-hover hover:bg-ink-800/40">
-                        <td className="td overflow-hidden text-xs text-fg-400">
+                        <td className="td relative overflow-hidden text-xs text-fg-400">
+                          {changedBar(pChanges.length > 0)}
                           <span className="flex min-w-0 items-center gap-1.5"><IPin width={12} height={12} className="shrink-0 text-fg-600" /><HoverName text={row.restaurant} /></span>
                         </td>
-                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={row.supplier} /></td>
-                        <td className="td overflow-hidden"><HoverName text={row.matrixLabel} className="font-medium text-fg-100" /></td>
+                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={row.supplier} lines={2} /></td>
+                        <td className="td overflow-hidden"><HoverName text={row.matrixLabel} lines={2} className="font-medium text-fg-100" /></td>
                         <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={row.pack || '—'} /></td>
                         <td className="td">
                           <div className="flex items-center gap-1.5">
@@ -1216,13 +1205,15 @@ export default function DataEditor() {
                               </HoverTip>
                             )}
                           </div>
+                          <ChangedMark refs={pChanges.flatMap((c) => c.refs)} />
                         </td>
                       </tr>
                     )
                   })
                 : (shown as typeof venues).map((r) => (
                     <tr key={r.name} className="row-hover hover:bg-ink-800/40">
-                      <td className="td overflow-hidden text-fg-400">
+                      <td className="td relative overflow-hidden text-fg-400">
+                        {changedBar(!!changeIdx.ven.get(r.name)?.length)}
                         <span className="flex min-w-0 items-center gap-2">
                           <IPin width={14} height={14} className="shrink-0 text-fg-600" /><HoverName text={r.stores?.length ? r.stores.join('; ') : r.name} className="min-w-0 flex-1" />
                         </span>
@@ -1236,7 +1227,7 @@ export default function DataEditor() {
                           return
                         }
                         setVenue(r.name, { alias: next })
-                      }} className="w-full" /></td>
+                      }} className="w-full" /><ChangedMark refs={(changeIdx.ven.get(r.name) ?? []).flatMap((c) => c.refs).filter((x) => x.key === r.name)} /></td>
                       <td className="td">
                         <select
                           value={r.city}
@@ -1267,7 +1258,7 @@ export default function DataEditor() {
                                 setVenue(r.name, { matrix: !v || norm(v) === norm(r.name) ? '' : v })
                               }}
                               className={`h-9 w-full rounded-md border bg-ink-900/60 px-2 text-sm text-fg-100 focus:border-brand-500 focus:outline-none disabled:opacity-50 ${value || noTabsYet ? 'border-ink-600' : 'border-warn/60'}`}
-                              title={noTabsYet ? 'Таблица ещё не подключена — вкладки появятся после синхронизации (Обновление → Зафиксировать цены)' : value ? undefined : 'Эта точка пока не привязана ни к одной вкладке матрицы — закупки будут «Нет в матрице»'}
+                              title={noTabsYet ? 'Таблица ещё не подключена: вкладки появятся после «Обновить» в Проверке цен' : value ? undefined : 'Эта точка пока не привязана ни к одной вкладке матрицы — закупки будут «Нет в матрице»'}
                             >
                               {noTabsYet ? <option value="">Таблица не подключена</option> : !value && <option value="">— выберите вкладку —</option>}
                               {tabOptions(r.city, value).map((n) => <option key={n} value={n}>{realMatching.tabTitles?.[norm(n)] ?? n}</option>)}
@@ -1279,7 +1270,15 @@ export default function DataEditor() {
                   ))}
             </tbody>
           </table>
-          {shown.length === 0 && <div className="py-12 text-center text-sm text-fg-500">Ничего не найдено.</div>}
+          {shown.length === 0 && (
+            <div className="py-12 text-center text-sm text-fg-500">
+              {q ? <>Ничего не найдено по «{q}». <button onClick={() => setQ('')} className="text-brand-300 hover:text-brand-200">Сбросить поиск</button></>
+                : tab === 'suppliers' && sFilter === 'new' ? 'Все компании разобраны: в справочнике есть каждая.'
+                : (tab === 'suppliers' && sFilter === 'changed') || (tab === 'products' && pChangedOnly) ? 'Несохранённых изменений здесь нет.'
+                : tab === 'products' && noNameOnly ? 'У всех строк матрицы есть название из iiko.'
+                : editorRestaurant ? `У «${editorRestaurant}» здесь пока ничего нет.` : 'Здесь пока пусто: данные появятся после «Обновить» в Проверке цен.'}
+            </div>
+          )}
         </div>
 
         {total > shown.length && (
@@ -1288,6 +1287,14 @@ export default function DataEditor() {
           </div>
         )}
       </Section>
+
+      <UnsavedBar count={catalogChanges.length} saving={savingCatalog} onReview={() => setReviewOpen(true)}
+        onRevertAll={() => { if (window.confirm(`Отменить все несохранённые изменения (${catalogChanges.length})? Сохранённое не изменится.`)) revertAllCatalog() }}
+        onSave={() => { void saveCatalog() }} />
+      <ChangesDialog open={reviewOpen} onClose={() => setReviewOpen(false)} changes={catalogChanges} saving={savingCatalog}
+        onRevert={(c) => revertCatalog(c.refs)}
+        onRevertAll={() => { if (window.confirm(`Отменить все несохранённые изменения (${catalogChanges.length})? Сохранённое не изменится.`)) revertAllCatalog() }}
+        onSave={() => { void saveCatalog() }} />
     </div>
   )
 }
