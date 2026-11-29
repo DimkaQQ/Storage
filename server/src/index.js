@@ -677,16 +677,16 @@ async function matrixSyncHandler(req, res) {
   const settings = getSettings(orgId)
   const astana = req.body?.target === 'astana'
   const googleSheetId = astana ? settings.astanaSheetId : settings.googleSheetId
-  if (!googleSheetId) return res.status(400).json({ ok: false, message: `Не указан ID таблицы (${astana ? 'Астана' : 'Алматы'})` })
   try {
     const sheetMap = astana ? SHEET_TO_RESTAURANT_ASTANA : SHEET_TO_RESTAURANT
     const rawPeriod = MATRIX_SNAPSHOTS ? req.body?.period : undefined
     if (rawPeriod != null && (typeof rawPeriod !== 'string' || !isValidPeriod(rawPeriod))) {
       return res.status(400).json({ ok: false, message: 'Период должен быть месяцем (ГГГГ-ММ, например 2026-06) или отрезком (ГГГГ-ММ-ДД..ГГГГ-ММ-ДД, не длиннее ~3 месяцев)' })
     }
-    // Без периода — «синхронизировать матрицу»: обновляется общая matrix.json (названия: листы, поставщики, товары, новые строки);
-    // цены уже зафиксированных периодов (снимки) НЕ меняются, новые строки в них появляются без цены (см. withNewNames в store.js).
-    // С периодом — «зафиксировать цены»: текущие цены таблицы записываются снимком за этот период.
+    // Без периода («Обновить» в Проверке цен) — таблица города читается в общую матрицу программы (matrix.json) целиком:
+    // новые строки добавляются, цены обновляются, удалённые из таблицы строки уходят. Зафиксированные месяцы (снимки) не меняются.
+    // С периодом — ФИКСАЦИЯ: Google-таблица НЕ читается, общая матрица города (или одного ресторана) как есть копируется в снимок
+    // за этот период. Поэтому перед фиксацией нужно «Обновить», если таблицу меняли.
     const period = rawPeriod ?? null
     const excludeTabs = excludedTabsOf(settings)
     const keysV2 = settings.matrixKeysV2 === true // включается командой migrate-keys.js после переноса старых связей
@@ -696,8 +696,9 @@ async function matrixSyncHandler(req, res) {
     const target = astana ? 'astana' : 'almaty'
     const otherTarget = astana ? 'almaty' : 'astana'
     const otherMap = astana ? SHEET_TO_RESTAURANT : SHEET_TO_RESTAURANT_ASTANA
-    // база слияния — та же матрица, в которую пишем (снимок месяца или общая)
-    const prev = period ? (getMatrixSnapshot(orgId, period) ?? resolveMatrixFor(orgId, period, { allowLater: false, withTabs: false }).matching) : getMatrix(orgId)
+    if (!googleSheetId) return res.status(400).json({ ok: false, message: `Не указан ID таблицы (${astana ? 'Астана' : 'Алматы'})` })
+    if (period) return fixMatrixFromBase(req, res, { orgId, period, tab, target })
+    const prev = getMatrix(orgId)
     // имена вкладок другого города — занятые: одноимённая вкладка этого города не должна затереть их
     // (свои вкладки — из sheetMap и прошлых синков этого города — не считаются занятыми)
     const own = new Set([...Object.values(sheetMap), ...(prev?.tabsByTarget?.[target] ?? [])].map(normKey))
@@ -710,7 +711,7 @@ async function matrixSyncHandler(req, res) {
       { keysV2, excludeTabs },
     )
     if (summary.headerWarnings?.length) console.warn(`[matrix] ${target}: на листах не найдены колонки цены/названия (правее L или переименованы): ${summary.headerWarnings.join(', ')}`)
-    console.log(`[matrix] ${target}${period ? ' ' + period : ''}: таблица прочитана за ${Math.round((Date.now() - t0) / 1000)} с (листов: ${summary.sheets}, строк матрицы: ${summary.rows}, ячеек получено: ${summary.cells ?? '?'})`)
+    console.log(`[matrix] ${target}: таблица прочитана за ${Math.round((Date.now() - t0) / 1000)} с (листов: ${summary.sheets}, строк матрицы: ${summary.rows}, ячеек получено: ${summary.cells ?? '?'})`)
     // Каталог названий iiko: пока колонки D/E/F в таблице есть — запоминаем их; когда их удалят — накладываем каталог.
     // applyCatalog трогает только строки без iiko-названия, поэтому его безопасно применять всегда (в т.ч. к смешанным вкладкам).
     // keysV2 (после migrate-keys.js): строки по ресторану+поставщику+названию (I), колонки D/E/F не читаются — каталог не нужен
@@ -732,10 +733,6 @@ async function matrixSyncHandler(req, res) {
     // явно (Object.values(sheetMap)) — mergeMatching полностью заменяет их
     // данные свежими (строка/цена, которую убрали из таблицы, не должна
     // жить в сторонном matrix.json вечно), не трогая другой город.
-    // period ("YYYY-MM") — зафиксировать цены ЗА ЭТОТ месяц отдельным снимком
-    // (прошлые месяцы не трогаются). Без period — прежнее поведение: общая
-    // матрица. Базой для слияния служит уже действующая для периода матрица
-    // — так второй город (который сейчас не синкаем) переходит в снимок как есть.
     // Вкладки, прочитанные в ПРОШЛЫЙ синк этого же города (tabsByTarget), тоже
     // входят в область замены — иначе вкладка, из которой убрали все строки
     // (или удалили целиком), не вычищалась бы из matrix.json никогда.
@@ -743,51 +740,55 @@ async function matrixSyncHandler(req, res) {
     // имена, записанные за обоими городами (старые данные), в область замены не берём — иначе стёрли бы чужой город
     const ownTabs = [...new Set([...(prev?.tabsByTarget?.[target] ?? []), ...freshNames])]
       .filter((n) => freshNames.includes(n) || !(prev?.tabsByTarget?.[otherTarget] ?? []).includes(n))
-    if (tab) {
-      // цены одного ресторана: срез свежей матрицы по его вкладке — отдельным снимком, остальные рестораны не трогаем
-      const hit = Object.values(matching.restaurantNames ?? {}).find((n) => normKey(n) === normKey(tab))
-      if (!hit) return res.status(400).json({ ok: false, message: `Вкладки «${tab}» нет в таблице (${astana ? 'Астана' : 'Алматы'})` })
-      const slice = sliceMatching(matching, [hit])
-      saveMatrixTabSnapshot(orgId, hit, period, slice)
-      return res.json({ ok: true, target, period, tab: hit, rows: Object.keys(slice.planPairs).length, conflicts: summary.conflicts ?? [] })
-    }
-    // Без периода («Обновить» в Справочниках) — только названия: цены уже известных строк остаются прежними, новые строки приходят без цены.
-    // Цены меняет только фиксация за период.
-    if (!period && prev) matching = keepExistingPrices(matching, prev) // первая синхронизация (матрицы ещё нет) — цены берутся как есть
     const merged = mergeMatching(prev, matching, [...Object.values(sheetMap), ...ownTabs])
     merged.tabsByTarget = { ...(prev?.tabsByTarget ?? {}), [target]: ownTabs }
     merged.allTabsByTarget = { ...(prev?.allTabsByTarget ?? {}), [target]: summary.allTabs ?? [] }
-    // фиксация матрицы за МЕСЯЦ: город помечается зафиксированным — его рестораны больше не получают новых названий из таблицы
-    // отметки берём только у снимка ЭТОГО же месяца (prev может быть снимком более раннего месяца — его отметки сюда не переносим)
-    if (period && MONTH_RE.test(period)) merged.fixedTargets = [...new Set([...(getMatrixSnapshot(orgId, period)?.fixedTargets ?? []), target])]
-    else if (period) delete merged.fixedTargets
-    if (period) {
-      saveMatrixSnapshot(orgId, period, merged)
-      // «все рестораны» за тот же период перекрывает прежние отдельные цены ресторанов этого города за него
-      const mine = new Set(ownTabs.map(normKey))
-      for (const t of listMatrixTabSnapshots(orgId)) if (t.period === period && mine.has(normKey(t.tab))) deleteMatrixTabSnapshot(orgId, t.tab, t.period)
-    }
-    else saveMatrix(orgId, merged)
-    res.json({ ok: true, target, period, ...summary })
+    merged.syncedAt = { ...(prev?.syncedAt ?? {}), [target]: new Date().toISOString() }
+    saveMatrix(orgId, merged)
+    res.json({ ok: true, target, period: null, ...summary })
   } catch (e) {
     console.warn(`[matrix] ошибка синка: ${String(e.message || e)}`)
     res.status(502).json({ ok: false, message: String(e.message || e) })
   }
 }
 
-/** Свежая матрица, но цены — как в prev: известные ключи берут прежнюю цену, новые остаются без цены (noPriceExact). */
-function keepExistingPrices(fresh, prev) {
-  const out = { ...fresh, planPairs: {}, planPairsByPack: {}, noPriceExact: { ...(fresh.noPriceExact ?? {}) } }
-  const ambiguous = {}
-  for (const f of ['planPairs', 'planPairsByPack']) {
-    for (const key of Object.keys(fresh[f] ?? {})) {
-      if (prev?.[f] && key in prev[f]) { out[f][key] = prev[f][key]; delete out.noPriceExact[key] }
-      else out.noPriceExact[key] = true
-    }
+/**
+ * Фиксация матрицы за период БЕЗ чтения Google-таблицы: город (или один ресторан, tab) копируется из общей матрицы программы
+ * в снимок периода. Снимок этого периода, если уже есть, служит основой — второй город в нём остаётся как был.
+ */
+const rowKeys = (m) => [...new Set([...Object.keys(m.planPairs ?? {}), ...Object.keys(m.planPairsByPack ?? {}), ...Object.keys(m.noPriceExact ?? {})])]
+function fixMatrixFromBase(req, res, { orgId, period, tab, target }) {
+  const base = getMatrix(orgId)
+  const names = new Set(Object.values(base?.restaurantNames ?? {}))
+  const cityTabs = (base?.tabsByTarget?.[target] ?? []).filter((n) => names.has(n))
+  const cityRu = target === 'astana' ? 'Астана' : 'Алматы'
+  if (!base || !cityTabs.length) return res.status(409).json({ ok: false, message: `Матрицы (${cityRu}) в программе ещё нет — сначала нажмите «Обновить» в Проверке цен` })
+  if (tab) {
+    const hit = cityTabs.find((n) => normKey(n) === normKey(tab))
+    if (!hit) return res.status(400).json({ ok: false, message: `Вкладки «${tab}» нет в матрице (${cityRu}). Если её недавно добавили в таблицу — нажмите «Обновить» в Проверке цен` })
+    const slice = sliceMatching(base, [hit])
+    saveMatrixTabSnapshot(orgId, hit, period, slice)
+    return res.json({ ok: true, target, period, tab: hit, rows: rowKeys(slice).length, syncedAt: base.syncedAt?.[target] ?? null })
   }
-  for (const key of Object.keys(fresh.ambiguous ?? {})) if (prev?.ambiguous?.[key]) ambiguous[key] = prev.ambiguous[key]
-  out.ambiguous = ambiguous
-  return out
+  const prevSnap = getMatrixSnapshot(orgId, period)
+  const basis = prevSnap ?? base
+  const merged = { ...basis, ...mergeMatching(basis, sliceMatching(base, cityTabs), cityTabs) }
+  merged.tabsByTarget = { ...(basis.tabsByTarget ?? {}), [target]: cityTabs }
+  merged.allTabsByTarget = { ...(basis.allTabsByTarget ?? {}), [target]: base.allTabsByTarget?.[target] ?? [] }
+  if (MONTH_RE.test(period)) {
+    // отметки берём только у снимка ЭТОГО же месяца; старый снимок без отметок (авто-копия) — цены другого города в нём остаются его (legacyTargets)
+    const prevFixed = prevSnap ? (Array.isArray(prevSnap.fixedTargets) ? prevSnap.fixedTargets : null) : []
+    merged.fixedTargets = [...new Set([...(prevFixed ?? []), target])]
+    merged.legacyTargets = prevFixed === null
+      ? Object.keys(prevSnap.tabsByTarget ?? {}).filter((t) => t !== target)
+      : (prevSnap?.legacyTargets ?? []).filter((t) => t !== target)
+  } else { delete merged.fixedTargets; delete merged.legacyTargets }
+  saveMatrixSnapshot(orgId, period, merged)
+  // «весь город» за тот же период перекрывает прежние отдельные фиксации ресторанов этого города за него
+  const mine = new Set(cityTabs.map(normKey))
+  for (const t of listMatrixTabSnapshots(orgId)) if (t.period === period && mine.has(normKey(t.tab))) deleteMatrixTabSnapshot(orgId, t.tab, t.period)
+  const rows = rowKeys(merged).filter((k) => mine.has(k.split('::')[0])).length
+  return res.json({ ok: true, target, period, rows, syncedAt: base.syncedAt?.[target] ?? null })
 }
 
 // Синк таблицы идёт долго (десяток вкладок + сеть до Google), а перед сервером бывает прокси с коротким
@@ -806,11 +807,12 @@ function startMatrixJob(req, res) {
     // в журнал — по итогу: что реально получилось (повторные нажатия, отклонённые запросом «занято» и сбои не дают ложных записей)
     const fix = !!(req.body?.period || req.body?.tab)
     const where = [req.body?.period && isValidPeriod(req.body.period) ? `за ${periodLabelFor(req.body.period)}` : '', req.body?.tab ? `вкладка ${req.body.tab}` : '', req.body?.target ? `таблица ${req.body.target === 'astana' ? 'Астаны' : 'Алматы'}` : ''].filter(Boolean).join(', ')
-    if (out.body?.ok) audit(req, fix ? CAT.PRICES : CAT.DATA, fix ? 'Зафиксировал цены из таблицы' : 'Прочитал Google-таблицу (цены не менялись)', where)
-    else if (fix) audit(req, CAT.PRICES, 'Не удалось зафиксировать цены', [where, String(out.body?.message || '').slice(0, 150)].filter(Boolean).join(': '))
+    if (out.body?.ok) audit(req, fix ? CAT.PRICES : CAT.DATA, fix ? 'Зафиксировал матрицу' : 'Обновил матрицу из Google-таблицы', where)
+    else if (fix) audit(req, CAT.PRICES, 'Не удалось зафиксировать матрицу', [where, String(out.body?.message || '').slice(0, 150)].filter(Boolean).join(': '))
   })
 }
-// Чтение матрицы (листы, поставщики, товары; цены не меняются) — любому пользователю. ФИКСАЦИЯ ЦЕН за период (period/tab) — только админ.
+// «Обновить» — чтение Google-таблицы в общую матрицу (строки и ЦЕНЫ; решение заказчика 29.11.2026) — любому пользователю.
+// ФИКСАЦИЯ матрицы за период (period/tab) — только админ.
 app.post('/api/matrix/sync', requireAuth, (req, res, next) => {
   if ((req.body?.period || req.body?.tab) && req.auth?.role !== 'admin') return res.status(403).json({ ok: false, message: 'Фиксировать цены может только администратор' })
   next()
@@ -845,6 +847,8 @@ app.get('/api/matrix/snapshots', requireAuth, (req, res) => {
     // fixedTargets — какие города зафиксированы этим снимком за месяц; fixedAt — время записи снимка
     periods: !MATRIX_SNAPSHOTS ? [] : listMatrixSnapshots(orgId).map((p) => ({ period: p, periodLabel: periodLabelFor(p), ...snapshotMeta(orgId, p) })),
     tabs: !MATRIX_SNAPSHOTS ? [] : listMatrixTabSnapshots(orgId).map((t) => ({ ...t, periodLabel: periodLabelFor(t.period), fixedAt: t.fixedAt ?? null })),
+    // когда матрица города последний раз обновлялась из Google-таблицы («Обновить») — фиксация берёт именно её
+    syncedAt: getMatrix(orgId)?.syncedAt ?? {},
   })
 })
 

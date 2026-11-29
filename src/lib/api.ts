@@ -343,7 +343,7 @@ export async function deleteMatrixSnapshot(period: string, tab?: string): Promis
 }
 export interface SnapshotMeta { period: string; periodLabel: string; fixedTargets?: string[]; fixedAt?: string | null }
 export interface TabSnapshotMeta { tab: string; period: string; periodLabel: string; fixed?: boolean; fixedAt?: string | null }
-export const fetchMatrixSnapshots = () => get<{ periods: SnapshotMeta[]; tabs?: TabSnapshotMeta[] }>('/api/matrix/snapshots')
+export const fetchMatrixSnapshots = () => get<{ periods: SnapshotMeta[]; tabs?: TabSnapshotMeta[]; syncedAt?: Record<string, string> }>('/api/matrix/snapshots')
 
 /** period ("YYYY-MM") — явно загрузить этот прошлый месяц, а не current/prev-month из настроек. */
 export async function triggerSync(period?: string, city?: string): Promise<{ ok: boolean; message?: string; busy?: boolean }> {

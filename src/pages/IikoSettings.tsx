@@ -24,7 +24,7 @@ const INTERVALS: { id: Settings['interval']; label: string }[] = [
 // не зависеть от нативного виджета совсем.
 
 export default function IikoSettings() {
-  const { backendOnline, status, reloadStatus, venues, enableVenueByName, disableVenueByName, refreshMatrix, periodKey, restaurants, matching, edits } = useEdits()
+  const { backendOnline, status, reloadStatus, venues, enableVenueByName, disableVenueByName, refreshMatrix, periodKey, restaurants, matching, edits, dataVersion } = useEdits()
   const { user } = useAuth()
   // «Для разработчика» — без пароля: кнопка просто показывает администратору скрытые разделы (запоминается в браузере)
   const [devMode, setDevMode] = useState(() => { try { return localStorage.getItem('pricecheck-dev-ui') === '1' } catch { return false } })
@@ -65,7 +65,8 @@ export default function IikoSettings() {
   const monthName = (m: string) => `${MONTHS_RU[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([])
   const [tabSnapshots, setTabSnapshots] = useState<TabSnapshotMeta[]>([])
-  const loadSnapshots = () => { if (!MATRIX_SNAPSHOTS) return; fetchMatrixSnapshots().then((r) => { if (r) { setSnapshots(r.periods); setTabSnapshots(r.tabs ?? []) } }) }
+  const [matrixSyncedAt, setMatrixSyncedAt] = useState<Record<string, string>>({})
+  const loadSnapshots = () => { if (!MATRIX_SNAPSHOTS) return; fetchMatrixSnapshots().then((r) => { if (r) { setSnapshots(r.periods); setTabSnapshots(r.tabs ?? []); setMatrixSyncedAt(r.syncedAt ?? {}) } }) }
   // Границы периода-ключа («ГГГГ-ММ» — старые месячные снимки, или «с..по»)
   const boundsOf = (p: string) => {
     if (/^\d{4}-\d{2}$/.test(p)) { const last = new Date(Number(p.slice(0, 4)), Number(p.slice(5, 7)), 0).getDate(); return { a: `${p}-01`, b: `${p}-${String(last).padStart(2, '0')}` } }
@@ -128,7 +129,8 @@ export default function IikoSettings() {
     if (r.ok) { await dropCovered(cov); await refreshMatrix(); loadSnapshots() }
     setOneSyncing(false)
   }
-  useEffect(() => { if (MATRIX_SNAPSHOTS) loadSnapshots() }, [])
+  // dataVersion растёт после «Обновить» в Проверке цен — подтягиваем «Матрица обновлялась: …» (страница остаётся смонтированной)
+  useEffect(() => { if (MATRIX_SNAPSHOTS) loadSnapshots() }, [dataVersion])
   type SyncRes = { ok: boolean; message?: string; period?: string | null; conflicts?: string[]; catalogOverlay?: boolean; catalogUnmatched?: number; catalogRows?: number }
   const [matrixSyncResult, setMatrixSyncResult] = useState<SyncRes | null>(null)
   // Астана — отдельная таблица, свои test/sync, тот же сервисный аккаунт.
@@ -308,7 +310,8 @@ export default function IikoSettings() {
               <>
                 <div>
                   <div className="mb-1 text-base font-semibold text-fg-50">Зафиксировать матрицу</div>
-                  <p className="mb-3 text-xs leading-relaxed text-fg-500">Сохраняет матрицу из Google-таблицы за месяц: плановые цены, названия, товары, поставщиков и кто на что назначен. Потом таблицу можно менять — зафиксированный месяц останется таким. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
+                  <p className="mb-2 text-xs leading-relaxed text-fg-500">Сохраняет матрицу программы за месяц: плановые цены, названия, товары, поставщиков и кто на что назначен. Матрица программы — то, что загрузило последнее «Обновить» в Проверке цен; если Google-таблицу с тех пор меняли, сначала нажмите «Обновить». Зафиксированный месяц потом не меняется. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
+                  <p className="mb-3 text-xs text-fg-400">Матрица обновлялась: {(['almaty', 'astana'] as const).map((t) => `${t === 'astana' ? 'Астана' : 'Алматы'} — ${matrixSyncedAt[t] ? new Date(matrixSyncedAt[t]).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'ещё не было'}`).join(' · ')}</p>
                   <div className="mb-2 text-xs font-medium uppercase tracking-wide text-fg-500">Месяц</div>
                   <select value={matrixMonth} onChange={(e) => { setMatrixMonth(e.target.value); setMatrixMonthTouched(true); setMatrixSyncResult(null); setAstanaSyncResult(null); setOneResult(null) }}
                     className="h-10 w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100 sm:w-64">
@@ -338,12 +341,12 @@ export default function IikoSettings() {
                     </select>
                   </label>
                 </div>
-                {sheetTabs.length === 0 && <div className="text-[11px] text-warn">Список вкладок таблицы пока пуст — один раз нажмите «Обновить» в Справочниках, чтобы он загрузился.</div>}
+                {sheetTabs.length === 0 && <div className="text-[11px] text-warn">Список вкладок таблицы пока пуст — один раз нажмите «Обновить» в Проверке цен, чтобы он загрузился.</div>}
                 {oneRest && !oneTab && sheetTabs.length > 0 && <div className="text-[11px] text-warn">У этого ресторана не настроена вкладка таблицы — выберите её в Справочники → Точки → «Вкладка матрицы».</div>}
                 {oneRest && oneTab && !tabMatchesRestaurant && <div className="text-[11px] text-bad">Ресторан «{oneRest}» сверяется с другой вкладкой: «{realTitle(matchRestaurant(edits, oneRest))}». Чтобы цены не попали не туда, выберите её тут или измените вкладку в Справочники → Точки.</div>}
                 <div className="flex flex-wrap items-center gap-3">
                   <button onClick={doSyncOne} disabled={oneSyncing || !matrixPeriod || !tabMatchesRestaurant} className="btn bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
-                    <ISync width={16} height={16} className={oneSyncing ? 'animate-spin' : ''} /> {oneSyncing ? 'Читаю таблицу…' : 'Зафиксировать матрицу ресторана'}
+                    <ISync width={16} height={16} className={oneSyncing ? 'animate-spin' : ''} /> {oneSyncing ? 'Фиксирую…' : 'Зафиксировать матрицу ресторана'}
                   </button>
                   {oneResult && (
                     <span className={`chip ${oneResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
@@ -359,7 +362,7 @@ export default function IikoSettings() {
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-ink-700 bg-ink-900/40 px-4 py-3 ${MATRIX_SNAPSHOTS && matrixScope === 'one' ? 'hidden' : ''}`}>
           <span className="min-w-0 flex-1 text-[15px] font-medium text-fg-100">Алматы</span>
           <button onClick={doSyncMatrix} disabled={matrixSyncing || (MATRIX_SNAPSHOTS && !matrixPeriod)} className="btn order-2 bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
-            <ISync width={16} height={16} className={matrixSyncing ? 'animate-spin' : ''} /> {matrixSyncing ? 'Читаю таблицу…' : 'Зафиксировать матрицу'}
+            <ISync width={16} height={16} className={matrixSyncing ? 'animate-spin' : ''} /> {matrixSyncing ? 'Фиксирую…' : 'Зафиксировать матрицу'}
           </button>
           {matrixSyncResult && (
               <span className={`chip order-3 basis-full ${matrixSyncResult.ok && matrixSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : matrixSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
@@ -371,7 +374,7 @@ export default function IikoSettings() {
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-ink-700 bg-ink-900/40 px-4 py-3 ${MATRIX_SNAPSHOTS && matrixScope === 'one' ? 'hidden' : ''}`}>
           <span className="min-w-0 flex-1 text-[15px] font-medium text-fg-100">Астана</span>
           <button onClick={doSyncAstana} disabled={astanaSyncing || !form?.astanaSheetId || (MATRIX_SNAPSHOTS && !matrixPeriod)} className="btn order-2 bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
-            <ISync width={16} height={16} className={astanaSyncing ? 'animate-spin' : ''} /> {astanaSyncing ? 'Читаю таблицу…' : 'Зафиксировать матрицу'}
+            <ISync width={16} height={16} className={astanaSyncing ? 'animate-spin' : ''} /> {astanaSyncing ? 'Фиксирую…' : 'Зафиксировать матрицу'}
           </button>
           {astanaSyncResult && (
               <span className={`chip order-3 basis-full ${astanaSyncResult.ok && astanaSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : astanaSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>

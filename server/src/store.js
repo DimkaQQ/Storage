@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, readdir
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID, createHash } from 'node:crypto'
-import { mergeMatching, norm as sheetNorm } from './sheets.js'
+import { mergeMatching, sliceMatching, norm as sheetNorm } from './sheets.js'
 import { isValidPeriod, periodBounds, MONTH_RE } from './period.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -384,7 +384,7 @@ export function deleteMatrixTabSnapshot(orgId, tab, period) {
  *     равенстве самый длинный; 2) иначе закончившийся последним раньше. При полном равенстве снимок ресторана
  *     (tab) важнее снимка всех ресторанов.
  */
-function pickSnapshot(cands, period) {
+function pickSnapshot(cands, period, { earlier = true } = {}) {
   const { start } = periodBounds(period)
   const withB = cands.map((c) => ({ ...c, ...periodBounds(c.p) }))
   const byTab = (a, b) => (b.tab ? 1 : 0) - (a.tab ? 1 : 0)
@@ -393,6 +393,7 @@ function pickSnapshot(cands, period) {
   const cover = withB.filter((x) => x.start <= start && start <= x.end)
     .sort((a, b) => b.start.localeCompare(a.start) || b.end.localeCompare(a.end) || byTab(a, b))[0]
   if (cover) return cover
+  if (!earlier) return null
   return withB.filter((x) => x.end < start).sort((a, b) => b.end.localeCompare(a.end) || b.start.localeCompare(a.start) || byTab(a, b))[0] ?? null
 }
 
@@ -432,11 +433,13 @@ export function unionAllMatrices(orgId) {
 
 export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = true } = {}) {
   const snaps = listMatrixSnapshots(orgId)
+  const base = getMatrix(orgId)
   let matching = null, snapshotPeriod = null
-  const cityPick = period && snaps.length ? pickSnapshot(snaps.map((p) => ({ p })), period) : null
+  // Снимок берётся, только если он ЗА этот период (покрывает его первый день). Незафиксированный период живёт по общей матрице
+  // (последнее «Обновить»: свежие цены и названия). «Последний снимок раньше» — только когда общей матрицы ещё нет.
+  const cityPick = period && snaps.length ? pickSnapshot(snaps.map((p) => ({ p })), period, { earlier: !base }) : null
   if (cityPick) { matching = getMatrixSnapshot(orgId, cityPick.p); snapshotPeriod = cityPick.p }
   else {
-    const base = getMatrix(orgId)
     if (base) matching = base
     // Нет ни более раннего снимка, ни общей матрицы: для просмотра лучше показать ближайший ПОЗДНИЙ снимок, чем
     // вшитую демо-матрицу; но как основу для нового снимка (allowLater: false) он не годится — другой период.
@@ -447,6 +450,18 @@ export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = 
   }
   // снимок действительно ЗА этот период (первый день периода внутри него), а не взят как «последний раньше»
   const covers = (p) => { if (!period) return false; const a = periodBounds(p), d = periodBounds(period).start; return a.start <= d && d <= a.end }
+  // Снимок фиксации города за месяц (fixedTargets): зафиксированные города берут цены из снимка, а рестораны НЕзафиксированного
+  // города — из общей матрицы (как будто снимка нет). legacyTargets — города, чьи цены пришли из старого снимка без отметок
+  // (авто-копия прошлого месяца): они остаются из снимка. Снимки без fixedTargets (старые) работают целиком, как раньше.
+  if (matching && base && cityPick && Array.isArray(matching.fixedTargets)) {
+    // снимок фиксации, записанный до 29.11.2026 (fixedTargets есть, legacyTargets нет): другой город в нём — из старого снимка, оставляем
+    const legacy = Array.isArray(matching.legacyTargets) ? matching.legacyTargets : Object.keys(matching.tabsByTarget ?? {})
+    const keep = new Set([...matching.fixedTargets, ...legacy])
+    const namesOf = (m, pred) => Object.entries(m?.tabsByTarget ?? {}).filter(([t]) => pred(t)).flatMap(([, v]) => v ?? [])
+    const kept = new Set(namesOf(matching, (t) => keep.has(t)).map(sheetNorm))
+    const live = [...new Set([...namesOf(base, (t) => !keep.has(t)), ...namesOf(matching, (t) => !keep.has(t))])].filter((n) => !kept.has(sheetNorm(n)))
+    if (live.length) matching = { ...matching, ...mergeMatching(matching, sliceMatching(base, live), live) }
+  }
   const fixedHere = cityPick && covers(cityPick.p) ? fixedRestaurantsOf(matching) : new Set()
   const tabSnapshots = {}
   if (period && withTabs) {
@@ -454,7 +469,7 @@ export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = 
     for (const t of listMatrixTabSnapshots(orgId)) { if (!byTab.has(t.tab)) byTab.set(t.tab, []); byTab.get(t.tab).push(t.period) }
     for (const [tab, periods] of byTab) {
       const cands = [...periods.map((p) => ({ p, tab: true })), ...(cityPick ? [{ p: cityPick.p }] : [])]
-      const pick = pickSnapshot(cands, period)
+      const pick = pickSnapshot(cands, period, { earlier: !base })
       if (!pick?.tab) continue
       const snap = read(matrixTabPath(orgId, tab, pick.p), null)
       if (!snap?.slice) continue
@@ -464,13 +479,12 @@ export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = 
       if (snap.fixed === true && covers(pick.p)) fixedHere.add(sheetNorm(tab))
     }
   }
-  // Названия, появившиеся в таблице ПОСЛЕ снимка (новые строки, листы, поставщики — их подхватывает «Обновить» в Справочниках), добавляем
-  // в снимок без цены: цену им даст только фиксация за этот период. Цены и строки самого снимка не меняются.
+  // Названия, появившиеся в таблице ПОСЛЕ снимка (новые строки, листы, поставщики — их подхватывает «Обновить» в Проверке цен), добавляем
+  // в старый снимок без цены. Цены и строки самого снимка не меняются.
   // ЗАФИКСИРОВАННАЯ матрица остаётся ровно такой: если период попадает в месяц, за который город (fixedTargets снимка) или ресторан
   // (свой срез) зафиксирован, его ресторанам новых названий не добавляем. Более поздний месяц без своей фиксации, который берёт этот
   // снимок как «последний раньше», новые названия получает как обычно.
   if (withTabs && matching) {
-    const base = getMatrix(orgId)
     if (base && matching !== base) matching = withNewNames(matching, base, fixedHere)
   }
   // какие города для этого периода зафиксированы (для подписи в шапке)

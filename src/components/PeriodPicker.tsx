@@ -138,7 +138,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
       ...(fresh?.tabs ?? []).filter((x) => inRange(x.period)).map((x) => ({ period: x.period, label: `${x.periodLabel} (${x.tab})`, tab: x.tab as string | undefined })),
     ] : []
     const who = targets.map(([n]) => n).join(' и ')
-    const text = `Зафиксировать матрицу за ${periodTitle(value)} (${who})?\n\nСохранятся плановые цены, названия, товары, поставщики и кто на что назначен — как СЕЙЧАС в Google-таблице. Привязки остаются в Справочниках, закупки из iiko обновляются как обычно.` +
+    const text = `Зафиксировать матрицу за ${periodTitle(value)} (${who})?\n\nСохранятся плановые цены, названия, товары, поставщики и кто на что назначен — как сейчас в матрице программы (последнее «Обновить»; если Google-таблицу с тех пор меняли — сначала нажмите «Обновить»). Привязки остаются в Справочниках, закупки из iiko обновляются как обычно.` +
       (exactFixed ? '\n\nЗа этот месяц матрица уже зафиксирована — она заменится сегодняшней.' : '') +
       (inside.length ? `\n\nВнутри месяца есть фиксации за отрезки:\n${inside.map((x) => '• ' + x.label).join('\n')}\nОни будут удалены — их заменит месячная.` : '')
     if (!window.confirm(text)) return

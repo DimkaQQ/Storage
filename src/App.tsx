@@ -175,7 +175,7 @@ export default function App() {
           <header className="shrink-0 border-b border-ink-700/50 bg-ink-950">
             {matchingIsStale && (
               <div className="border-b border-warn/30 bg-warn/10 px-8 py-1.5 text-center text-[11px] font-medium text-warn">
-                План-цены ещё не загружены: подключите Google-таблицу и синхронизируйте её (Фиксация матрицы → Зафиксировать матрицу) — тогда появится сверка с матрицей.
+                План-цены ещё не загружены: подключите Google-таблицу и нажмите «Обновить» в Проверке цен — тогда появится сверка с матрицей.
               </div>
             )}
             {datasetPartial && (
