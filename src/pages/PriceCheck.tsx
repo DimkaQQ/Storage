@@ -92,10 +92,14 @@ export default function PriceCheck({ rows, city, noData }: { rows: Row[]; city?:
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
   }
   const resetCols = () => { setColW(null); try { localStorage.removeItem(COLS_KEY) } catch { /* нет доступа к хранилищу */ } }
+  // последняя колонка (7, «Заметка») — ручка внутри ячейки, чтобы не вылезать за край таблицы
   const resizer = (i: number) => !COLUMN_RESIZE ? null : (
     <span onPointerDown={(e) => startResize(i, e)} onDoubleClick={(e) => { e.stopPropagation(); resetCols() }} onClick={(e) => e.stopPropagation()}
       title="Потяните, чтобы изменить ширину колонки. Двойной клик — вернуть ширину всех колонок как было"
-      className="absolute right-0 top-0 z-10 h-full w-2 cursor-col-resize touch-none border-r-2 border-transparent hover:border-brand-400/70" />
+      className={`group/rs absolute ${i === 7 ? 'right-0 justify-end' : '-right-1.5 justify-center'} top-0 z-10 flex h-full w-3 cursor-col-resize touch-none items-center`}>
+      {/* видимая граница столбца: за неё и тянут; при наведении подсвечивается на всю высоту заголовка */}
+      <span className="h-1/2 w-px rounded bg-fg-600/60 transition-all group-hover/rs:h-full group-hover/rs:w-0.5 group-hover/rs:bg-brand-400" />
+    </span>
   )
   const [updRunning, setUpdRunning] = useState(false)
   const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdRunning(true); setUpdMsg(null); try { setUpdMsg(await updateAll(city)) } finally { updBusy.current = false; setUpdRunning(false) } }
