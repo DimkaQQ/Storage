@@ -5,7 +5,7 @@ import { IClock, IChevron, ILock } from './icons'
 
 /**
  * Выбор периода — ОДИН календарь вместо списка загрузок («Октябрь 2026», «1–31 октября», «25–27 октября» путали, какая
- * из них правильная). Вкладка «Месяц» — 12 месяцев года с отметками (● закупки загружены, замок — матрица сохранена),
+ * из них правильная). Вкладка «Месяц» — 12 месяцев года с отметками (● данные из iiko загружены, замок — матрица записана),
  * «Даты» — календарь дней: первый клик — начало, второй — конец. Любой отрезок собирается из загруженных месяцев
  * (сервер: /api/data → composeRange). Только выбор периода: нижний блок с состоянием и кнопками «Загрузить из iiko» /
  * «Сохранить матрицу» убран (1 декабря 2026, решение заказчика) — загрузка «Обновить iiko», сохранение — «Сохранение матрицы».
@@ -128,7 +128,7 @@ export default function PeriodPicker({ periods, value, onChange }: { periods: Pe
                   const future = k > thisMonth, on = value === k, isLoaded = loaded.has(k), isFixed = fixedIn(k)
                   return (
                     <button key={k} disabled={future} onClick={() => pick(k)}
-                      title={future ? '' : `${MONTHS[i]} ${year}: ${isLoaded ? 'закупки загружены' : 'закупки ещё не загружены'}${isFixed ? ', матрица сохранена' : ''}`}
+                      title={future ? '' : `${MONTHS[i]} ${year}: ${isLoaded ? 'данные из iiko загружены' : 'данные из iiko ещё не загружены'}${isFixed ? ', матрица записана' : ''}`}
                       className={`relative flex h-11 flex-col items-center justify-center rounded-lg border text-sm transition-colors disabled:cursor-default disabled:opacity-30 ${on ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-700 text-fg-200 hover:border-ink-500 hover:bg-ink-800'}`}>
                       <span>{n}</span>
                       <span className="mt-0.5 flex h-2.5 items-center gap-1">
@@ -139,9 +139,9 @@ export default function PeriodPicker({ periods, value, onChange }: { periods: Pe
                   )
                 })}
               </div>
-              <div className="mt-2 flex items-center gap-3 text-[11px] text-fg-500">
-                <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />закупки загружены</span>
-                {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><ILock className="text-amber-300" width={10} height={10} />матрица сохранена</span>}
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-500">
+                <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />данные из iiko загружены</span>
+                {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><ILock className="text-amber-300" width={10} height={10} />матрица записана</span>}
               </div>
             </div>
           ) : (
