@@ -470,7 +470,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
             className={`btn h-10 shrink-0 whitespace-nowrap border transition-colors ${moneyMode ? 'border-brand-500 bg-brand-500/15 text-brand-300' : 'border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500'}`}
           >
             <span className={`h-1.5 w-1.5 rounded-full ${moneyMode ? 'bg-brand-400' : 'bg-slate-600'}`} />
-            {moneyMode ? <><span className="hidden 2xl:inline">Общ. сумма закупки</span><span className="2xl:hidden">Сумма</span></> : <><span className="hidden 2xl:inline">тенге за 1кг</span><span className="2xl:hidden">₸/кг</span></>}
+            {moneyMode ? 'Общ. сумма закупки' : 'тенге за 1кг'}
           </button>
           {/* даты загрузки из iiko (только «Свои даты»): меняют ТОЛЬКО то, что загрузит «Обновить iiko», экран остаётся на месяце из шапки */}
           <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={setLoadPeriod} only="days" compact applyLabel="Загружать"

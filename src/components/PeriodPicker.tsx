@@ -25,6 +25,16 @@ export function boundsOf(p: string): { a: string; b: string } | null {
 }
 /** Отрезок ровно на весь месяц — это просто месяц (одна запись, без «1–31 октября» рядом с «Октябрь») */
 const keyOf = (a: string, b: string) => { const x = boundsOf(a.slice(0, 7)); return x && x.a === a && x.b === b ? a.slice(0, 7) : `${a}..${b}` }
+/** Коротко для маленькой кнопки: «Окт 2026», «3–12 окт», «28 окт – 3 ноя» */
+export function shortTitle(p: string): string {
+  const m = MONTH_RE.exec(p); if (m) return `${MONTHS_S[+m[2] - 1]} ${m[1]}`
+  const r = /^(\d{4})-(\d{2})-(\d{2})\.\.(\d{4})-(\d{2})-(\d{2})$/.exec(p); if (!r) return p
+  if (r[1] + r[2] + r[3] === r[4] + r[5] + r[6]) return `${+r[3]} ${MONTHS_G[+r[2] - 1]}`
+  if (r[1] + r[2] === r[4] + r[5]) return `${+r[3]}–${+r[6]} ${MONTHS_G[+r[2] - 1]}`
+  // через Новый год — с годами, иначе «28 дек – 3 янв» непонятно каких лет
+  if (r[1] !== r[4]) return `${+r[3]} ${MONTHS_G[+r[2] - 1]} ${r[1].slice(2)} – ${+r[6]} ${MONTHS_G[+r[5] - 1]} ${r[4].slice(2)}`
+  return `${+r[3]} ${MONTHS_G[+r[2] - 1]} – ${+r[6]} ${MONTHS_G[+r[5] - 1]}`
+}
 export function periodTitle(p: string): string {
   const m = MONTH_RE.exec(p); if (m) return `${MONTHS[+m[2] - 1]} ${m[1]}`
   const r = /^(\d{4})-(\d{2})-(\d{2})\.\.(\d{4})-(\d{2})-(\d{2})$/.exec(p); if (!r) return p
@@ -111,10 +121,10 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
   return (
     <div className="relative" ref={ref}>
       <button onClick={() => setOpen((o) => !o)} title={title}
-        className={`btn h-10 justify-between border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 ${compact ? 'max-w-[11rem] gap-1.5 px-2.5 text-xs' : prefix ? 'shrink-0 gap-2 whitespace-nowrap px-3 text-sm' : 'w-[200px] px-3 text-sm'}`}>
+        className={`btn h-10 justify-between border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 ${compact ? 'max-w-[8.5rem] shrink-0 gap-1 px-2 text-xs' : prefix ? 'shrink-0 gap-2 whitespace-nowrap px-3 text-sm' : 'w-[200px] px-3 text-sm'}`}>
         <span className="flex min-w-0 items-center gap-1.5">
           <IClock className="shrink-0 text-brand-300" width={14} height={14} />
-          <span className="truncate">{prefix && <span className="text-fg-500">{prefix} </span>}{label}</span>
+          <span className="truncate">{prefix && <span className="text-fg-500">{prefix} </span>}{compact ? shortTitle(value) : label}</span>
         </span>
         <IChevron className={`shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} width={13} height={13} />
       </button>
@@ -173,7 +183,8 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
                   )
                 })}
               </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
+              <div className="mt-3 text-[11px] font-medium text-fg-500">Быстрый выбор</div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {quick.map(([t, k]) => <button key={t} onClick={() => pick(k)} className={`rounded-full border px-2.5 py-1 text-[11px] ${value === k ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-600 text-fg-300 hover:border-ink-500'}`}>{t}</button>)}
               </div>
               <button onClick={() => draft && pick(draft)} disabled={!draft} className="btn mt-2 h-9 w-full border border-brand-500/50 bg-brand-500/15 text-xs text-fg-50 hover:bg-brand-500/25 disabled:opacity-50">
