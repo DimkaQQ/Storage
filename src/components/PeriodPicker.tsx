@@ -92,9 +92,14 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
   const firstDow = (new Date(vy, vm - 1, 1).getDay() + 6) % 7 // 0 — понедельник
   const cells: (string | null)[] = [...Array(firstDow).fill(null), ...Array.from({ length: lastDay(vy, vm) }, (_, i) => `${view}-${pad(i + 1)}`)]
   const shiftView = (d: number) => { let y = vy, m = vm + d; if (m < 1) { m = 12; y-- } if (m > 12) { m = 1; y++ } setView(`${y}-${pad(m)}`) }
+  // only="days" (даты загрузки iiko) — без кнопки подтверждения: каждый клик сразу применяется (первый — один день, второй — отрезок),
+  // окно остаётся открытым и закрывается кликом мимо
+  const instant = only === 'days'
   const clickDay = (d: string) => {
-    if (!selA || selB) { setSelA(d); setSelB(null); return }
-    if (d < selA) { setSelB(selA); setSelA(d) } else setSelB(d)
+    if (!selA || selB) { setSelA(d); setSelB(null); if (instant) onChange(d); return }
+    const a = d < selA ? d : selA, b = d < selA ? selA : d
+    setSelA(a); setSelB(b)
+    if (instant) onChange(keyOf(a, b))
   }
   const endB = selB ?? (selA && hover && hover >= selA ? hover : null)
   const inSel = (d: string) => !!selA && d >= selA && d <= (endB ?? selA)
@@ -187,9 +192,13 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {quick.map(([t, k]) => <button key={t} onClick={() => pick(k)} className={`rounded-full border px-2.5 py-1 text-[11px] ${value === k ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-600 text-fg-300 hover:border-ink-500'}`}>{t}</button>)}
               </div>
-              <button onClick={() => draft && pick(draft)} disabled={!draft} className="btn mt-2 h-9 w-full border border-brand-500/50 bg-brand-500/15 text-xs text-fg-50 hover:bg-brand-500/25 disabled:opacity-50">
-                {draft ? `${applyLabel}: ${periodTitle(draft)}` : 'Нажмите первый и последний день'}
-              </button>
+              {instant ? (
+                <p className="mt-2 text-[11px] text-fg-500">{draft ? `Выбрано: ${periodTitle(draft)}. Нажмите мимо календаря, чтобы закрыть.` : 'Нажмите первый и последний день'}</p>
+              ) : (
+                <button onClick={() => draft && pick(draft)} disabled={!draft} className="btn mt-2 h-9 w-full border border-brand-500/50 bg-brand-500/15 text-xs text-fg-50 hover:bg-brand-500/25 disabled:opacity-50">
+                  {draft ? `${applyLabel}: ${periodTitle(draft)}` : 'Нажмите первый и последний день'}
+                </button>
+              )}
             </div>
           )}
 
