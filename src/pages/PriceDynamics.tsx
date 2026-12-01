@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { computeRows, parseDataset, EMPTY_MATCHING, money, signedMoney, pct } from '../lib/data'
 import { fetchDataset, fetchMatching } from '../lib/api'
@@ -7,15 +7,16 @@ import { Granularity, PeriodRows, Position, Series, addDays, bucketOf, buildPosi
 import MultiSelectFilter from '../components/MultiSelectFilter'
 import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint } from '../components/ui'
-import { ISearch, ILayers, ISort } from '../components/icons'
+import { ISearch, ILayers, ISort, IChevron } from '../components/icons'
 import FilterDropdown from '../components/FilterDropdown'
+import PositionDrill from '../components/PositionDrill'
 import DateField from '../components/DateField'
 
 interface Loaded { period: string; data: any; matching: any }
 
-const GRAN: { id: Granularity; label: string }[] = [{ id: 'day', label: 'По дням' }, { id: 'week', label: 'По неделям' }, { id: 'month', label: 'По месяцам' }, { id: 'quarter', label: 'По кварталам' }, { id: 'year', label: 'По годам' }]
+const GRAN: { id: Granularity; label: string }[] = [{ id: 'day', label: 'По дням' }, { id: 'week', label: 'По неделям' }, { id: 'month', label: 'По месяцам' }, { id: 'quarter', label: 'По кварталам' }, { id: 'halfyear', label: 'По полугодиям' }, { id: 'year', label: 'По годам' }]
 const SORTS: { id: 'step' | 'impact' | 'total' | 'rest'; label: string }[] = [{ id: 'step', label: 'Рост цены, %' }, { id: 'impact', label: 'Переплата, ₸' }, { id: 'total', label: 'Рост за период, %' }, { id: 'rest', label: 'Точка А–Я' }]
-const coarser: Partial<Record<Granularity, Granularity>> = { day: 'week', week: 'month', month: 'quarter', quarter: 'year' } // следующая, более крупная детализация
+const coarser: Partial<Record<Granularity, Granularity>> = { day: 'week', week: 'month', month: 'quarter', quarter: 'halfyear', halfyear: 'year' } // следующая, более крупная детализация
 const MAX_COLS = 4 // столько периодов показываем в таблице; остальные — по кнопке «Все периоды» (иначе таблица шире экрана)
 
 /** Выбор позиции: поле с подсказками (без родного списка браузера — он рисуется по-разному и ломает ровность). */
@@ -78,6 +79,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const [product, setProduct] = useState('')
   const [scrollTick, setScrollTick] = useState(0)
   const [selKey, setSelKey] = useState('') // позиция, по строке которой открыли подробности
+  const [openKey, setOpenKey] = useState('') // раскрытая строка таблицы: все поставки по датам (PositionDrill)
   const [q, setQ] = useState('')
   const [supSel, setSupSel] = useState<Set<string>>(new Set())
   const [trend, setTrend] = useState<'all' | 'up' | 'down' | 'flat' | 'single' | 'stale'>('all')
@@ -168,7 +170,8 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   }, [periodRows, restaurants, venueLabel])
 
   // ---- «все позиции сразу» (основной вид, как в «Проверке цен»): цена по группам периодов, изменение к предыдущей, влияние в ₸ ----
-  const built = useMemo(() => buildPositions(periodRows, scope, gran), [periodRows, scope, gran])
+  // window: поставки по дням вне выбранных дат не считаются (у месяцев без раскладки по дням период берётся целиком, как раньше)
+  const built = useMemo(() => buildPositions(periodRows, scope, gran, from && to ? { from, to } : undefined), [periodRows, scope, gran, from, to])
   const supplierOptions = useMemo(() => [...new Set(built.positions.map((p) => p.supplier))].sort((a, b) => a.localeCompare(b, 'ru')).map((x) => ({ key: x, label: x })), [built])
   // выбранные поставщики, которых нет в текущей выборке (сменили точки/даты), не стираем из выбора, но и не фильтруем по ним
   const activeSup = useMemo(() => { const ok = new Set(supplierOptions.map((o) => o.key)); return new Set([...supSel].filter((x) => ok.has(x))) }, [supSel, supplierOptions])
@@ -252,8 +255,13 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
     }
     return out
   }, [pickedDates, from, to, chosen])
-  // периоды берутся целиком: если период шире выбранных дат, цена за окно считается по всему периоду — предупреждаем
-  const wider = chosen.filter((p) => { const sp = periodSpan(p); return sp.start < from || sp.end > to })
+  // период шире выбранных дат: позиции с раскладкой по дням режутся по датам, а без неё берутся целиком — предупреждаем только о таких
+  const wider = chosen.filter((p) => {
+    const sp = periodSpan(p)
+    if (!(sp.start < from || sp.end > to)) return false
+    const rows = periodRows.find((x) => x.period === p)?.rows ?? []
+    return rows.some((r) => !r.isTotalRow && r.qty > 0 && !(r.days ?? []).some(([, q, m]) => q > 0 && m > 0))
+  })
 
   return (
     <div className="space-y-5">
@@ -284,7 +292,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
       </div>
 
       {missing.length > 0 && !loading && !noData && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">В выбранных датах нет загруженных данных за: {missing.join(', ')}. Нажмите «Обновить» в «Проверке цен» за эти месяцы — тогда они появятся в таблице.</div>}
-      {wider.length > 0 && !loading && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">Загруженные периоды шире выбранных дат ({wider.join(', ')}): цена считается по периоду целиком. Чтобы увидеть меньший отрезок, загрузите его отдельно в разделе «Обновление».</div>}
+      {wider.length > 0 && !loading && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">Загруженные периоды шире выбранных дат ({wider.join(', ')}): у части позиций нет цены по дням, для них цена считается по периоду целиком. Месяц можно загрузить заново («Проверка цен» → «Обновить iiko»), тогда появятся дни.</div>}
       {error && <div className="rounded-lg border border-bad/30 bg-bad/10 px-4 py-2 text-xs text-bad">{error}</div>}
       {blocking && <EmptyHint>Загружаю периоды…</EmptyHint>}
       {noData && <EmptyHint>За выбранные даты нет загруженных периодов. Нажмите «Обновить» в «Проверке цен».</EmptyHint>}
@@ -295,7 +303,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
         <>
           <Section
             title="Динамика цен по всем позициям"
-            subtitle={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Изменение цены» — последняя цена по сравнению с предыдущей закупкой этой позиции · «Переплата» = (цена − предыдущая) × последний объём: плюс — потратили больше, минус — сэкономили · нажмите на строку, чтобы увидеть график`}
+            subtitle={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Изменение цены» — последняя цена по сравнению с предыдущей закупкой этой позиции · «Переплата» = (цена − предыдущая) × последний объём: плюс — потратили больше, минус — сэкономили · нажмите на строку — каждая поставка по датам`}
             right={built.buckets.length > MAX_COLS ? <button onClick={() => setAllCols((v) => !v)} className="btn border border-ink-700 bg-ink-900 text-fg-300 hover:bg-ink-800">{allCols ? `Только последние ${MAX_COLS}` : `Все периоды (${built.buckets.length})`}</button> : undefined}
           >
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -324,8 +332,10 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                 <tbody>{visible.slice(0, limit).map((p) => {
                   const t = trendOf(p), tone = t === 'up' ? 'text-bad' : t === 'down' ? 'text-good' : 'text-fg-400'
                   return (
-                    <tr key={p.key} tabIndex={0} onClick={() => openPosition(p)} onKeyDown={(e) => { if (e.key === 'Enter') openPosition(p) }} className={`cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-ink-800/40 ${p.key === selKey && p.product === product ? 'bg-brand-500/10' : ''}`}>
-                      <td className="max-w-[150px] py-2 pr-2"><div className="truncate font-medium text-fg-100" title={p.product}>{p.product}</div><div className="truncate text-xs text-fg-500" title={`${p.supplier}${p.pack ? ' · ' + p.pack : ''}`}>{p.supplier}{p.pack ? ` · ${p.pack}` : ''}</div></td>
+                    <Fragment key={p.key}>
+                    <tr tabIndex={0} aria-expanded={openKey === p.key} onClick={() => setOpenKey((k) => (k === p.key ? '' : p.key))} onKeyDown={(e) => { if (e.key === 'Enter') setOpenKey((k) => (k === p.key ? '' : p.key)) }}
+                      title="Нажмите, чтобы увидеть каждую поставку" className={`cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-ink-800/40 ${openKey === p.key || (p.key === selKey && p.product === product) ? 'bg-brand-500/10' : ''}`}>
+                      <td className="max-w-[170px] py-2 pr-2"><div className="flex min-w-0 items-start gap-1"><IChevron width={13} height={13} className={`mt-1 shrink-0 text-fg-500 transition-transform ${openKey === p.key ? 'rotate-90 text-brand-300' : ''}`} /><div className="min-w-0"><div className="truncate font-medium text-fg-100" title={p.product}>{p.product}</div><div className="truncate text-xs text-fg-500" title={`${p.supplier}${p.pack ? ' · ' + p.pack : ''}`}>{p.supplier}{p.pack ? ` · ${p.pack}` : ''}</div></div></div></td>
                       <td className="max-w-[90px] truncate pr-2" title={venueLabel(p.restaurant)}>{venueLabel(p.restaurant)}</td>
                       {shownBuckets.map((b) => {
                         const c = p.cells.get(b.key)
@@ -337,7 +347,9 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                       <td className={`pr-2 whitespace-nowrap text-right tabular-nums ${tone}`}>{p.stepPct == null ? '—' : <>{pct(p.stepPct)}<div className="text-xs opacity-80">{signedMoney(p.stepAbs ?? 0)}</div></>}</td>
                       <td className={`pr-2 whitespace-nowrap text-right tabular-nums ${tone}`}>{p.impact == null || t === 'flat' ? '—' : signedMoney(p.impact)}</td>
                       <td className="whitespace-nowrap text-right tabular-nums">{p.plan == null ? <span className="text-fg-600">—</span> : <>{money(p.plan)}<div className={`text-xs ${p.devPct == null ? '' : p.devPct > FLAT_EPS ? 'text-bad' : p.devPct < -FLAT_EPS ? 'text-good' : 'text-fg-400'}`}>{p.devPct == null ? '' : pct(p.devPct)}</div></>}</td>
-                    </tr>)
+                    </tr>
+                    {openKey === p.key && <tr><td colSpan={shownBuckets.length + 5} className="pb-3 pt-1"><PositionDrill p={p} onChart={() => openPosition(p)} /></td></tr>}
+                    </Fragment>)
                 })}</tbody>
               </table>
             </div>

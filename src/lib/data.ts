@@ -290,7 +290,10 @@ interface RawItem {
   q: number  // quantity
   m: number  // total sum, тг
   c?: string // их же комментарий к этой строке закупки в iiko-отчёте (если есть)
+  d?: DayQty[] // раскладка по дням (сервер кладёт, только если сумма по дням сошлась с итогом), см. buildDataset
 }
+/** [ГГГГ-ММ-ДД, количество, сумма ₸] — закупка позиции за один день (несколько накладных в один день — сложены) */
+export type DayQty = [string, number, number]
 interface RawRestaurant {
   name: string
   stores?: string[]
@@ -326,6 +329,7 @@ export interface Row {
   isPackSensitive: boolean  // true только для реальных категорий-ассортиментов (пюре/ягоды в асс, см. isPackSensitiveProduct) — НЕ то же самое, что isAssortment: тот становится true у любой пары, которая в матрице прайсована только с фасовкой и ни разу без (живой случай — "Бобы Эдамаме фасоль" никогда не продаётся россыпью, но это один конкретный товар, а не "вкус из нескольких"). Явно просили не показывать мелкую подпись с фасовкой под названием для таких обычных товаров — только там, где фасовка и есть разница между вариантами.
   pack: string
   qty: number
+  days?: DayQty[]      // закупки по дням внутри периода (см. BaseRow.days)
   unit: number | null  // null для позиции из матрицы, которую в этом периоде вообще не покупали (status при этом всё ещё 'ok' — она есть в плане)
   plan: number | null
   diffPct: number | null   // (unit - plan)/plan — informational only, no overpay/saving concept
@@ -392,6 +396,7 @@ export interface BaseRow {
   unit: number
   comment: string | null
   isTotalRow: boolean  // "поставщик" типа `ИП "Коженков" всего` — похоже на строку-итог из исходного отчёта, а не отдельную закупку (см. parseDataset)
+  days?: DayQty[]      // закупки по дням (Динамика цен → раскрытие строки); нет у месяцев, загруженных до раскладки по дням
 }
 
 /** Manual corrections to a venue's meta — for when auto-derived data is wrong. */
@@ -1695,7 +1700,7 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
     return {
       id: b.id, restaurant: b.restaurant,
       brand: venue?.brand ?? b.brand, city: venue?.city ?? b.city, entity: venue?.entity ?? b.entity, category: venue?.category ?? b.category,
-      supplier, supplierLabel, product, productRaw: b.product0, productLabel, isAssortment, isPackSensitive, pack: b.pack, qty: b.qty, unit: b.unit, plan,
+      supplier, supplierLabel, product, productRaw: b.product0, productLabel, isAssortment, isPackSensitive, pack: b.pack, qty: b.qty, days: b.days, unit: b.unit, plan,
       diffPct, status, designatedSuppliers, designatedPlan: designatedPlanPrice, note, availableFasovki, packFixKey, matchedKey, isTotalRow: b.isTotalRow,
       rowKey, userComment: edits.rowComments[rowKey] ?? null, rowColor: edits.rowColors[rowKey] ?? null, ambiguousOptions, variants: variants ?? null, matrixOrder,
     }
@@ -1896,7 +1901,7 @@ export function parseDataset(data: RawDataset, matching: MatchingTable = EMPTY_M
         period: data.period,
         restaurant: r.name, brand: r.brand, city: r.city || 'Алматы', entity: r.entity, category: r.category,
         supplier0: it.s, product0: it.p, pack: it.k,
-        qty: it.q, sum: it.m, unit: it.m / it.q, comment: it.c ?? null,
+        qty: it.q, sum: it.m, unit: it.m / it.q, comment: it.c ?? null, days: it.d,
         // "ИП Коженков всего" и т.п. — похоже на строку "Итого по
         // поставщику" из исходной таблицы, случайно попавшую в отчёт как
         // обычная позиция закупки (пустая фасовка это подтверждает). Не
