@@ -6,6 +6,7 @@ import { COLUMN_RESIZE } from '../lib/features'
 import { useClickOutside } from '../lib/hooks'
 import { StatusBadge, InfoTip } from '../components/ui'
 import HoverName from '../components/HoverName'
+import PeriodPicker from '../components/PeriodPicker'
 import MultiSelectFilter, { FilterOption } from '../components/MultiSelectFilter'
 import { ISearch, ISort, ISync, IDownload, IArrowUp, IArrowDown, IEdit, IClose, ICheck, IChevron } from '../components/icons'
 
@@ -63,8 +64,8 @@ const STATUS_FILTERS: { id: Status; label: string }[] = [
  *  (кг, шт, л, «банка 400г», «1*0,500» и любой другой текст) — для любого товара, не только для ассортиментов. */
 const packLabel = (r: { pack?: string }) => String(r.pack ?? '').trim()
 
-export default function PriceCheck({ rows, city, noData }: { rows: Row[]; city?: string | null; noData?: boolean }) {
-  const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData } = useEdits()
+export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: Row[]; city?: string | null; noData?: boolean; headerSlot?: HTMLElement | null }) {
+  const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey, setPeriod } = useEdits()
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
   const updBusy = useRef(false)
   // Ширина колонок таблицы: пока не трогали — как раньше (проценты от ширины); потянули за край заголовка — колонки в пикселях,
@@ -465,15 +466,24 @@ export default function PriceCheck({ rows, city, noData }: { rows: Row[]; city?:
             className={`btn h-10 shrink-0 whitespace-nowrap border transition-colors ${moneyMode ? 'border-brand-500 bg-brand-500/15 text-brand-300' : 'border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500'}`}
           >
             <span className={`h-1.5 w-1.5 rounded-full ${moneyMode ? 'bg-brand-400' : 'bg-slate-600'}`} />
-            {moneyMode ? <><span className="hidden xl:inline">Общ. сумма закупки</span><span className="xl:hidden">Сумма</span></> : <><span className="hidden xl:inline">тенге за 1кг</span><span className="xl:hidden">₸/кг</span></>}
+            {moneyMode ? <><span className="hidden 2xl:inline">Общ. сумма закупки</span><span className="2xl:hidden">Сумма</span></> : <><span className="hidden 2xl:inline">тенге за 1кг</span><span className="2xl:hidden">₸/кг</span></>}
           </button>
-            <button onClick={runUpdate} disabled={syncing} title={`Обновить: ${city || 'все города'}, ${period || 'выбранный период'}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Фиксации матрицы»). Выбор города и месяца в шапке.`}
+          {/* период закупок — рядом с «Обновить iiko»: выбрали месяц или даты — загрузили что нужно */}
+          <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} city={city ?? null} />
+            <button onClick={runUpdate} disabled={syncing} title={`Обновить iiko: ${city || 'все города'}, ${period || 'выбранный период'}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Сохранении матрицы»). Период — слева, город — в шапке.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
-              <ISync width={16} height={16} className={syncing ? 'animate-spin' : ''} /> {syncing ? (updateStep || (updRunning ? 'Обновляю…' : 'Идёт обновление…')) : 'Обновить'}
+              <ISync width={16} height={16} className={syncing ? 'animate-spin' : ''} /> {syncing ? (updateStep || (updRunning ? 'Обновляю…' : 'Идёт обновление…')) : 'Обновить iiko'}
             </button>
-          <button onClick={exportExcel} title="Скачать в Excel" className="btn h-10 shrink-0 border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500">
-            <IDownload width={16} height={16} /> <span className="hidden xl:inline">Excel</span>
-          </button>
+          {/* Excel — в шапке страницы (рядом с матрицей, городом и точками), через портал */}
+          {(() => {
+            const excelBtn = (
+              <button onClick={exportExcel} title="Скачать в Excel" className="btn h-10 shrink-0 border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500">
+                <IDownload width={16} height={16} /> Excel
+              </button>
+            )
+            // места в шапке нет (первый рендер / другая страница) — кнопка остаётся здесь, чтобы Excel не пропадал
+            return headerSlot ? createPortal(excelBtn, headerSlot) : excelBtn
+          })()}
         </div>
         {updMsg && !syncing && (
           <div className={`mt-3 chip ${updMsg.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>

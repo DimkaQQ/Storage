@@ -26,7 +26,7 @@ const NAV: { id: PageId; label: string; icon: (p: any) => JSX.Element; hint: str
   { id: 'pricecheck', label: 'Проверка цен', icon: IScale, hint: 'План против факта' },
   ...(DYNAMICS ? [{ id: 'dynamics' as const, label: 'Динамика цен', icon: IChart, hint: 'История цены по позициям' }] : []),
   { id: 'data', label: 'Справочники', icon: IDatabase, hint: 'Компании, товары, точки' },
-  { id: 'iiko', label: 'Фиксация матрицы', icon: ISync, hint: 'Матрица и цены за месяц' },
+  { id: 'iiko', label: 'Сохранение матрицы', icon: ISync, hint: 'Матрица и цены за месяц' },
   { id: 'users', label: 'Команда', icon: IUser, hint: 'Пользователи вашей сети', adminOnly: true },
 ]
 
@@ -108,7 +108,9 @@ export default function App() {
   // Период и категория доступны на Обзоре и Проверке цен; точки —
   // тоже на этих двух страницах; город — только в Проверке цен.
   const showFilters = page !== 'data' && page !== 'iiko' && page !== 'users' && page !== 'dynamics'
-  const showPeriodPicker = page !== 'iiko' && page !== 'users' && page !== 'dynamics' && page !== 'data' // в Справочниках месяц не выбираем
+  // в Справочниках месяц не выбираем; в Проверке цен выбор периода — рядом с «Обновить iiko», а в шапке — какая матрица действует
+  const showPeriodPicker = page !== 'iiko' && page !== 'users' && page !== 'dynamics' && page !== 'data' && page !== 'pricecheck'
+  const [pcHeaderSlot, setPcHeaderSlot] = useState<HTMLDivElement | null>(null)
   // Тема — слева от фильтров, когда они есть (рядом с заголовком), и в конце
   // ряда на страницах без фильтров (Справочники), чтобы не висела одна.
   const themeBeforeFilters = showFilters
@@ -175,7 +177,7 @@ export default function App() {
           <header className="shrink-0 border-b border-ink-700/50 bg-ink-950">
             {matchingIsStale && (
               <div className="border-b border-warn/30 bg-warn/10 px-8 py-1.5 text-center text-[11px] font-medium text-warn">
-                План-цены ещё не загружены: подключите Google-таблицу и нажмите «Обновить из таблицы» в «Фиксации матрицы» — тогда появится сверка с матрицей.
+                План-цены ещё не загружены: подключите Google-таблицу и нажмите «Обновить матрицу» в «Сохранении матрицы» — тогда появится сверка с матрицей.
               </div>
             )}
             {datasetPartial && (
@@ -193,18 +195,26 @@ export default function App() {
                 Раньше длина подписи «Плановые цены: …» менялась от месяца к месяцу, кнопки то помещались, то уходили на вторую строку —
                 шапка «скакала» при переключении периода. */}
             <div className="flex items-center justify-between gap-4 px-8 py-4">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-[8rem] flex-1">
                 <h1 className="truncate text-lg font-bold text-fg-50">{nav.find((n) => n.id === page)!.label}</h1>
                 {page === 'dynamics' ? <p className="truncate text-xs text-fg-500">История закупочной цены позиции по загруженным периодам</p> : page === 'data' ? null : <p className="truncate text-xs text-fg-500" title={`Период: ${period}${matrixPriceLabel ? ` · Плановые цены: ${matrixPriceLabel}` : ''}`}>
                   Период: <span className="text-fg-300">{period}</span>
-                  {matrixPriceLabel && <span title="Для сверки берутся плановые цены, действовавшие в первый день этого периода"> · Плановые цены: <span className="text-fg-300">{matrixPriceLabel}</span></span>}
+                  {/* в Проверке цен матрица видна отдельной плашкой справа — в подписи только период */}
+                  {matrixPriceLabel && page !== 'pricecheck' && <span title="Для сверки берутся плановые цены, действовавшие в первый день этого периода"> · Плановые цены: <span className="text-fg-300">{matrixPriceLabel}</span></span>}
                 </p>}
               </div>
               <div className="flex shrink-0 items-center justify-end gap-2">
                 {/* Выбор цветовой схемы — рядом с заголовком страницы (слева от
                     фильтров), чтобы не мешался в одном ряду с выбором точек. */}
                 {themeBeforeFilters && <ThemePicker />}
-                {showPeriodPicker && <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} city={page === 'pricecheck' ? cityPricecheck : null} />}
+                {showPeriodPicker && <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} />}
+                {page === 'pricecheck' && (
+                  <span title={`С какой матрицей сравниваются закупки выбранного периода: ${matrixPriceLabel ?? 'матрица не загружена'}. Сохранить или обновить матрицу — в «Сохранении матрицы».`}
+                    className="inline-flex h-10 min-w-0 max-w-[14rem] shrink items-center gap-2 rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100">
+                    <ILayers width={15} height={15} className="shrink-0 text-brand-300" />
+                    <span className="truncate"><span className="hidden text-fg-500 2xl:inline">Матрица: </span>{matrixPriceLabel ?? 'не загружена'}</span>
+                  </span>
+                )}
                 {showFilters && categories.length > 1 && (
                   <FilterDropdown label="Категория закупок" icon={ILayers} value={activeCategory} options={categories} onChange={setActiveCategory} />
                 )}
@@ -223,6 +233,8 @@ export default function App() {
                     onChange={setActiveScope}
                   />
                 )}
+                {/* Excel Проверки цен рисует сама страница (у неё фильтры и строки) — сюда через портал */}
+                {page === 'pricecheck' && <div ref={setPcHeaderSlot} className="contents" />}
                 {!themeBeforeFilters && <ThemePicker />}
               </div>
             </div>
@@ -244,7 +256,7 @@ export default function App() {
               <div key={id} style={{ display: page === id ? 'block' : 'none' }} className={page === id ? 'animate-fade-in' : undefined}>
                 <Suspense fallback={<PageLoading />}>
                   {id === 'dashboard' && <Dashboard rows={dashboardRows} onNav={(p) => goTo(p as PageId)} />}
-                  {id === 'pricecheck' && <PriceCheck rows={priceCheckRows} city={cityPricecheck} noData={allRows.length === 0} />}
+                  {id === 'pricecheck' && <PriceCheck rows={priceCheckRows} city={cityPricecheck} noData={allRows.length === 0} headerSlot={page === 'pricecheck' ? pcHeaderSlot : null} />}
                   {DYNAMICS && id === 'dynamics' && <PriceDynamics active={page === 'dynamics'} />}
                   {id === 'data' && <DataEditor />}
                   {id === 'iiko' && <IikoSettings />}

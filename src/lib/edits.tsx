@@ -234,7 +234,7 @@ interface Ctx {
   backendOnline: boolean
   status: SyncStatus | null
   syncing: boolean
-  // «Обновить» в Проверке цен: закупки из iiko за открытый период + пересчёт. Матрица из Google-таблицы обновляется в «Фиксации матрицы»
+  // «Обновить» в Проверке цен: закупки из iiko за открытый период + пересчёт. Матрица из Google-таблицы обновляется в «Сохранении матрицы»
   updateAll: (city?: string | null) => Promise<{ ok: boolean; message: string }>
   updateStep: string
   // растёт, когда данные или матрица на сервере изменились (обновление, фиксация цен): по нему страницы сбрасывают свои кэши
@@ -607,7 +607,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     if (MATRIX_SNAPSHOTS) loadMatching(period)
   }, [loadData, loadMatching])
 
-  // «Обновить» одной кнопкой: закупки из iiko за месяц(ы) открытого периода → пересчёт экрана (матрица — «Обновить из таблицы» в «Фиксации матрицы»).
+  // «Обновить» одной кнопкой: закупки из iiko за месяц(ы) открытого периода → пересчёт экрана (матрица — «Обновить матрицу» в «Сохранении матрицы»).
   // Ошибка одного шага не останавливает остальные — в итоге перечисляется, что не получилось.
   const [updateStep, setUpdateStep] = useState('')
   const [dataVersion, setDataVersion] = useState(0)
@@ -676,7 +676,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // вшитая демо-матрица вместо реальной.
   const matchingIsStale = !backendMatching
   const ownPrices = Object.keys((backendMatching as any)?.tabSnapshots ?? {}).length
-  const matrixPriceLabel = MATRIX_SNAPSHOTS && backendMatching ? ((backendMatching as any).snapshotLabel ?? 'общая матрица') + ((backendMatching as any).fixedCities?.length ? ` (зафиксирована: ${(backendMatching as any).fixedCities.map((t: string) => t === 'astana' ? 'Астана' : 'Алматы').join(', ')})` : '') + (ownPrices ? ` · у ${ownPrices} ресторан${ownPrices === 1 ? 'а' : 'ов'} свои цены` : '') : null
+  const matrixPriceLabel = MATRIX_SNAPSHOTS && backendMatching ? ((backendMatching as any).snapshotLabel ?? 'общая матрица') + ((backendMatching as any).fixedCities?.length ? ` (сохранена: ${(backendMatching as any).fixedCities.map((t: string) => t === 'astana' ? 'Астана' : 'Алматы').join(', ')})` : '') + (ownPrices ? ` · у ${ownPrices} ресторан${ownPrices === 1 ? 'а' : 'ов'} свои цены` : '') : null
   const manualMode = !!status?.manualLinks
   const rows = useMemo(() => computeRows(parsed.base, edits, matching, parsed.restaurants, manualMode), [parsed, edits, matching, manualMode])
   // Поставщик, которого вручную привязали к матрице (edits.supplierLinks), больше не «новый»

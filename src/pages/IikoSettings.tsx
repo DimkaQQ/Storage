@@ -32,7 +32,7 @@ export default function IikoSettings() {
   const isDev = user?.role === 'admin' && devMode
   // Разделы страницы (слева меню, справа один раздел) — запоминаем выбранный
   const ALL_SECTIONS = [
-    { id: 'matrix', label: 'Фиксация матрицы' },
+    { id: 'matrix', label: 'Сохранение матрицы' },
     { id: 'venues', label: 'Точки сети' },
     { id: 'auto', label: 'Автообновление' },
     { id: 'backup', label: 'Резервная копия' },
@@ -69,7 +69,7 @@ export default function IikoSettings() {
   // у каких городов указана Google-таблица (сотрудник настроек не видит — берём с сервера)
   const [sheetCities, setSheetCities] = useState<Record<string, boolean>>({})
   const loadSnapshots = () => { fetchMatrixSnapshots().then((r) => { if (r) { setSnapshots(r.periods); setTabSnapshots(r.tabs ?? []); setMatrixSyncedAt(r.syncedAt ?? {}); setSheetCities(r.sheets ?? {}) } }) }
-  // «Обновить из таблицы»: Google-таблица города → общая матрица программы (новые строки, цены, удалённые уходят)
+  // «Обновить матрицу»: Google-таблица города → общая матрица программы (новые строки, цены, удалённые уходят)
   const [readingCity, setReadingCity] = useState<'' | 'almaty' | 'astana'>('')
   const [readResult, setReadResult] = useState<Record<string, { ok: boolean; message: string; warn?: boolean }>>({})
   const readSheet = async (target: 'almaty' | 'astana') => {
@@ -106,7 +106,7 @@ export default function IikoSettings() {
   }
   // Предупреждение ДО сохранения: «да» — прежние внутренние периоды удалятся после успешного сохранения, «нет» — ничего не делаем
   const askCovered = (list: { label: string }[]) =>
-    !list.length || window.confirm(`Уже зафиксированы цены за периоды, которые входят в выбранный (${matrixPeriod.replace('..', ' – ')}):\n\n${list.map((x) => '• ' + x.label).join('\n')}\n\nУдалить их и сохранить новый период? Цены этих периодов пропадут (и для Алматы, и для Астаны). «Отмена» — ничего не сохраняется.`)
+    !list.length || window.confirm(`Уже сохранены цены за периоды, которые входят в выбранный (${matrixPeriod.replace('..', ' – ')}):\n\n${list.map((x) => '• ' + x.label).join('\n')}\n\nУдалить их и сохранить новый период? Цены этих периодов пропадут (и для Алматы, и для Астаны). «Отмена» — ничего не сохраняется.`)
   const dropCovered = async (list: { period: string; tab?: string }[]) => {
     for (const x of list) if (!(await deleteMatrixSnapshot(x.period, x.tab))) window.alert(`Новые цены сохранены, но прежний период «${x.period}» удалить не удалось — удалите его вручную (×) в списке «Уже зафиксированные даты», иначе он может перекрывать новый.`)
   }
@@ -143,7 +143,7 @@ export default function IikoSettings() {
     const cov = await coveredBy(oneTab); if (!askCovered(cov)) return
     setOneSyncing(true); setOneResult(null)
     const r = await syncMatrix(oneTabInfo.target, matrixPeriod, oneTab)
-    setOneResult(r.ok ? { ok: true, message: `Матрица «${oneRest}» зафиксирована за ${monthName(matrixPeriod)} (${r.rows ?? 0} позиций)` } : r)
+    setOneResult(r.ok ? { ok: true, message: `Матрица «${oneRest}» сохранена за ${monthName(matrixPeriod)} (${r.rows ?? 0} позиций)` } : r)
     if (r.ok) { await dropCovered(cov); await refreshMatrix(); loadSnapshots() }
     setOneSyncing(false)
   }
@@ -201,7 +201,7 @@ export default function IikoSettings() {
     setAstanaTesting(false)
   }
   const doSyncMatrix = async () => {
-    if (!MATRIX_SNAPSHOTS) return // без снимков фиксации нет (чтение таблицы — «Обновить из таблицы»)
+    if (!MATRIX_SNAPSHOTS) return // без снимков фиксации нет (чтение таблицы — «Обновить матрицу»)
     const cov = MATRIX_SNAPSHOTS ? await coveredBy() : []; if (!askCovered(cov)) return
     setMatrixSyncing(true); setMatrixSyncResult(null)
     const r = await syncMatrix(undefined, MATRIX_SNAPSHOTS ? matrixPeriod || undefined : undefined)
@@ -322,7 +322,7 @@ export default function IikoSettings() {
           <div className="mx-auto mb-5 w-full max-w-2xl space-y-3 rounded-2xl border border-ink-600/70 bg-ink-850 p-5">
             <div>
               <div className="mb-1 text-base font-semibold text-fg-50">Матрица из Google-таблицы</div>
-              <p className="text-xs leading-relaxed text-fg-500">Матрица программы — копия Google-таблицы: рестораны, поставщики, товары и цены. «Обновить из таблицы» добавляет новые строки, обновляет цены и убирает удалённые. Цены месяцев без фиксации меняются вместе с ней, зафиксированные месяцы — нет.</p>
+              <p className="text-xs leading-relaxed text-fg-500">Матрица программы — копия Google-таблицы: рестораны, поставщики, товары и цены. «Обновить матрицу» добавляет новые строки, обновляет цены и убирает удалённые. Цены месяцев без сохранённой матрицы меняются вместе с ней, сохранённые месяцы — нет.</p>
             </div>
             {(['almaty', 'astana'] as const).map((t) => {
               const name = t === 'astana' ? 'Астана' : 'Алматы'
@@ -335,7 +335,7 @@ export default function IikoSettings() {
                   </div>
                   <button onClick={() => void readSheet(t)} disabled={!!readingCity || sheetCities[t] === false}
                     className="btn h-10 border border-ink-600 bg-ink-900/60 text-sm text-fg-100 hover:border-ink-500 disabled:opacity-50">
-                    <ISync width={16} height={16} className={readingCity === t ? 'animate-spin' : ''} /> {readingCity === t ? 'Читаю таблицу…' : 'Обновить из таблицы'}
+                    <ISync width={16} height={16} className={readingCity === t ? 'animate-spin' : ''} /> {readingCity === t ? 'Читаю таблицу…' : 'Обновить матрицу'}
                   </button>
                   {res && (
                     <span className={`chip basis-full ${res.ok && res.warn ? 'border-warn/40 bg-warn/10 text-warn' : res.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
@@ -350,12 +350,12 @@ export default function IikoSettings() {
             {MATRIX_SNAPSHOTS && (
               <>
                 <div>
-                  <div className="mb-1 text-base font-semibold text-fg-50">Зафиксировать матрицу</div>
-                  <p className="mb-3 text-xs leading-relaxed text-fg-500">Сохраняет матрицу программы (блок выше) за месяц: плановые цены, названия, товары, поставщиков и кто на что назначен. Если Google-таблицу меняли — сначала «Обновить из таблицы». Зафиксированный месяц потом не меняется. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
+                  <div className="mb-1 text-base font-semibold text-fg-50">Сохранить матрицу</div>
+                  <p className="mb-3 text-xs leading-relaxed text-fg-500">Сохраняет матрицу программы (блок выше) за месяц: плановые цены, названия, товары, поставщиков и кто на что назначен. Если Google-таблицу меняли — сначала «Обновить матрицу». Сохранённый месяц потом не меняется. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
                   <div className="mb-2 text-xs font-medium uppercase tracking-wide text-fg-500">Месяц</div>
                   <select value={matrixMonth} onChange={(e) => { setMatrixMonth(e.target.value); setMatrixMonthTouched(true); setMatrixSyncResult(null); setAstanaSyncResult(null); setOneResult(null) }}
                     className="h-10 w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100 sm:w-64">
-                    {monthOptions.map((m) => <option key={m} value={m}>{monthName(m)}{snapshots.some((x) => x.period === m && x.fixedTargets?.length) || tabSnapshots.some((x) => x.period === m && x.fixed) ? ' — есть фиксация' : ''}</option>)}
+                    {monthOptions.map((m) => <option key={m} value={m}>{monthName(m)}{snapshots.some((x) => x.period === m && x.fixedTargets?.length) || tabSnapshots.some((x) => x.period === m && x.fixed) ? ' — есть сохранённая' : ''}</option>)}
                   </select>
                 </div>
                 <div className="grid grid-cols-2 gap-0.5 rounded-xl border border-ink-700 bg-ink-900 p-0.5">
@@ -381,12 +381,12 @@ export default function IikoSettings() {
                     </select>
                   </label>
                 </div>
-                {sheetTabs.length === 0 && <div className="text-[11px] text-warn">Список вкладок таблицы пока пуст — нажмите «Обновить из таблицы» выше, чтобы он загрузился.</div>}
+                {sheetTabs.length === 0 && <div className="text-[11px] text-warn">Список вкладок таблицы пока пуст — нажмите «Обновить матрицу» выше, чтобы он загрузился.</div>}
                 {oneRest && !oneTab && sheetTabs.length > 0 && <div className="text-[11px] text-warn">У этого ресторана не настроена вкладка таблицы — выберите её в Справочники → Точки → «Вкладка матрицы».</div>}
                 {oneRest && oneTab && !tabMatchesRestaurant && <div className="text-[11px] text-bad">Ресторан «{oneRest}» сверяется с другой вкладкой: «{realTitle(matchRestaurant(edits, oneRest))}». Чтобы цены не попали не туда, выберите её тут или измените вкладку в Справочники → Точки.</div>}
                 <div className="flex flex-wrap items-center gap-3">
                   <button onClick={doSyncOne} disabled={oneSyncing || !matrixPeriod || !tabMatchesRestaurant} className="btn bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
-                    <ISync width={16} height={16} className={oneSyncing ? 'animate-spin' : ''} /> {oneSyncing ? 'Фиксирую…' : 'Зафиксировать матрицу ресторана'}
+                    <ISync width={16} height={16} className={oneSyncing ? 'animate-spin' : ''} /> {oneSyncing ? 'Сохраняю…' : 'Сохранить матрицу ресторана'}
                   </button>
                   {oneResult && (
                     <span className={`chip ${oneResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
@@ -402,24 +402,24 @@ export default function IikoSettings() {
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-ink-700 bg-ink-900/40 px-4 py-3 ${MATRIX_SNAPSHOTS && matrixScope === 'one' ? 'hidden' : ''}`}>
           <span className="min-w-0 flex-1 text-[15px] font-medium text-fg-100">Алматы</span>
           <button onClick={doSyncMatrix} disabled={matrixSyncing || (MATRIX_SNAPSHOTS && !matrixPeriod)} className="btn order-2 bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
-            <ISync width={16} height={16} className={matrixSyncing ? 'animate-spin' : ''} /> {matrixSyncing ? 'Фиксирую…' : 'Зафиксировать матрицу'}
+            <ISync width={16} height={16} className={matrixSyncing ? 'animate-spin' : ''} /> {matrixSyncing ? 'Сохраняю…' : 'Сохранить матрицу'}
           </button>
           {matrixSyncResult && (
               <span className={`chip order-3 basis-full ${matrixSyncResult.ok && matrixSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : matrixSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
                 {matrixSyncResult.ok && !matrixSyncResult.conflicts?.length ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}
-                {matrixSyncResult.ok ? (matrixSyncResult.period ? `Матрица Алматы зафиксирована за ${monthName(matrixSyncResult.period)}` : 'Готово') + (matrixSyncResult.conflicts?.length ? ` · пропущены вкладки с занятым названием: ${matrixSyncResult.conflicts.join(', ')} — переименуйте в таблице` : '') : matrixSyncResult.message}
+                {matrixSyncResult.ok ? (matrixSyncResult.period ? `Матрица Алматы сохранена за ${monthName(matrixSyncResult.period)}` : 'Готово') + (matrixSyncResult.conflicts?.length ? ` · пропущены вкладки с занятым названием: ${matrixSyncResult.conflicts.join(', ')} — переименуйте в таблице` : '') : matrixSyncResult.message}
               </span>
             )}
         </div>
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-ink-700 bg-ink-900/40 px-4 py-3 ${MATRIX_SNAPSHOTS && matrixScope === 'one' ? 'hidden' : ''}`}>
           <span className="min-w-0 flex-1 text-[15px] font-medium text-fg-100">Астана</span>
           <button onClick={doSyncAstana} disabled={astanaSyncing || sheetCities.astana === false || (MATRIX_SNAPSHOTS && !matrixPeriod)} className="btn order-2 bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
-            <ISync width={16} height={16} className={astanaSyncing ? 'animate-spin' : ''} /> {astanaSyncing ? 'Фиксирую…' : 'Зафиксировать матрицу'}
+            <ISync width={16} height={16} className={astanaSyncing ? 'animate-spin' : ''} /> {astanaSyncing ? 'Сохраняю…' : 'Сохранить матрицу'}
           </button>
           {astanaSyncResult && (
               <span className={`chip order-3 basis-full ${astanaSyncResult.ok && astanaSyncResult.conflicts?.length ? 'border-warn/40 bg-warn/10 text-warn' : astanaSyncResult.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
                 {astanaSyncResult.ok && !astanaSyncResult.conflicts?.length ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}
-                {astanaSyncResult.ok ? (astanaSyncResult.period ? `Матрица Астаны зафиксирована за ${monthName(astanaSyncResult.period)}` : 'Обновлено') + (astanaSyncResult.conflicts?.length ? ` · пропущены вкладки с занятым названием: ${astanaSyncResult.conflicts.join(', ')} — переименуйте в таблице` : '') : astanaSyncResult.message}
+                {astanaSyncResult.ok ? (astanaSyncResult.period ? `Матрица Астаны сохранена за ${monthName(astanaSyncResult.period)}` : 'Обновлено') + (astanaSyncResult.conflicts?.length ? ` · пропущены вкладки с занятым названием: ${astanaSyncResult.conflicts.join(', ')} — переименуйте в таблице` : '') : astanaSyncResult.message}
               </span>
             )}
         </div>
@@ -435,8 +435,8 @@ export default function IikoSettings() {
               const legacy = [...snapshots.filter((x) => !x.fixedTargets?.length).map((x) => ({ ...x, tab: undefined as string | undefined })), ...tabSnapshots.filter((x) => !x.fixed).map((x) => ({ ...x, tab: x.tab as string | undefined }))]
               const drop = async (period: string, tab?: string) => { if (await deleteMatrixSnapshot(period, tab)) { loadSnapshots(); await refreshMatrix() } }
               return (<>
-                <div className="text-xs font-medium uppercase tracking-wide text-fg-500">Зафиксировано</div>
-                {!monthKeys.length && <div className="text-xs text-fg-500">Пока ничего не зафиксировано</div>}
+                <div className="text-xs font-medium uppercase tracking-wide text-fg-500">Сохранено</div>
+                {!monthKeys.length && <div className="text-xs text-fg-500">Пока ничего не сохранено</div>}
                 {monthKeys.length > 0 && (
                   <div className="divide-y divide-ink-700/60 rounded-xl border border-ink-700">
                     {monthKeys.map((m) => {
@@ -451,20 +451,20 @@ export default function IikoSettings() {
                               {tabs.length > 0 && <span>{city ? '· отдельно:' : 'рестораны:'}</span>}
                               {tabs.map((t) => (
                                 <span key={t.tab} className="chip border-ink-600 bg-ink-800/60 py-0 text-fg-300">{t.tab}
-                                  <button title={`Снять фиксацию «${t.tab}» за ${monthName(m)}`} className="ml-1 text-fg-500 hover:text-bad"
-                                    onClick={() => { if (window.confirm(`Снять фиксацию матрицы «${t.tab}» за ${monthName(m)}? Ресторан вернётся к матрице всего города.`)) void drop(m, t.tab) }}>×</button>
+                                  <button title={`Удалить сохранённую матрицу «${t.tab}» за ${monthName(m)}`} className="ml-1 text-fg-500 hover:text-bad"
+                                    onClick={() => { if (window.confirm(`Удалить сохранённую матрицу «${t.tab}» за ${monthName(m)}? Ресторан вернётся к матрице всего города.`)) void drop(m, t.tab) }}>×</button>
                                 </span>
                               ))}
                             </div>
                           </div>
-                          <button title={`Снять всю фиксацию за ${monthName(m)}`} className="shrink-0 rounded-lg px-2 py-1 text-xs text-fg-500 hover:bg-ink-800 hover:text-bad"
+                          <button title={`Удалить всё сохранённое за ${monthName(m)}`} className="shrink-0 rounded-lg px-2 py-1 text-xs text-fg-500 hover:bg-ink-800 hover:text-bad"
                             onClick={async () => {
-                              if (!window.confirm(`Снять всю фиксацию матрицы за ${monthName(m)}${city ? ' (весь город' + (tabs.length ? ' и отдельные рестораны' : '') + ')' : ' (все рестораны)'}? Месяц станет брать матрицу программы (последнее «Обновить из таблицы»).`)) return
+                              if (!window.confirm(`Удалить сохранённую матрицу за ${monthName(m)}${city ? ' (весь город' + (tabs.length ? ' и отдельные рестораны' : '') + ')' : ' (все рестораны)'}? Месяц станет брать матрицу программы (последнее «Обновить матрицу»).`)) return
                               let ok = !city || await deleteMatrixSnapshot(m)
                               for (const t of tabs) if (ok) ok = await deleteMatrixSnapshot(m, t.tab)
                               loadSnapshots(); await refreshMatrix()
-                              if (!ok) window.alert(`Не удалось снять фиксацию за ${monthName(m)} полностью — обновите страницу и попробуйте ещё раз.`)
-                            }}>Снять</button>
+                              if (!ok) window.alert(`Не удалось удалить сохранённое за ${monthName(m)} полностью — обновите страницу и попробуйте ещё раз.`)
+                            }}>Удалить</button>
                         </div>
                       )
                     })}
@@ -472,7 +472,7 @@ export default function IikoSettings() {
                 )}
                 {legacy.length > 0 && (
                   <details className="text-xs text-fg-500">
-                    <summary className="cursor-pointer hover:text-fg-300">Ранее сохранённые цены ({legacy.length}) — до фиксации матрицы</summary>
+                    <summary className="cursor-pointer hover:text-fg-300">Ранее сохранённые цены ({legacy.length}) — до сохранения матрицы</summary>
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {legacy.map((x) => (
                         <span key={`${x.tab ?? ''}:${x.period}`} className="chip border-ink-700 bg-ink-900/60 text-fg-400">{x.tab ? `${x.tab} — ` : ''}{x.periodLabel}

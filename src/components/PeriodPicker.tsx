@@ -6,10 +6,10 @@ import { IClock, IChevron, ILock, ISync } from './icons'
 
 /**
  * Выбор периода — ОДИН календарь вместо списка загрузок («Октябрь 2026», «1–31 октября», «25–27 октября» путали, какая
- * из них правильная). Вкладка «Месяц» — 12 месяцев года с отметками (● закупки загружены, замок — матрица зафиксирована),
+ * из них правильная). Вкладка «Месяц» — 12 месяцев года с отметками (● закупки загружены, замок — матрица сохранена),
  * «Даты» — календарь дней: первый клик — начало, второй — конец. Любой отрезок собирается из загруженных месяцев
  * (сервер: /api/data → composeRange). Внизу — что есть по выбранному периоду и две кнопки: «Загрузить из iiko»
- * (та же updateAll, что «Обновить» в Проверке цен) и «Зафиксировать матрицу» (всем пользователям; только целый месяц; город из шапки или оба; подробно — страница «Фиксация матрицы»).
+ * (та же updateAll, что «Обновить» в Проверке цен) и «Сохранить матрицу» (всем пользователям; только целый месяц; город из шапки или оба; подробно — страница «Фиксация матрицы»).
  */
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']
 const MONTHS_S = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек']
@@ -135,9 +135,9 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
       ...(fresh?.tabs ?? []).filter((x) => inRange(x.period)).map((x) => ({ period: x.period, label: `${x.periodLabel} (${x.tab})`, tab: x.tab as string | undefined })),
     ] : []
     const who = targets.map(([n]) => n).join(' и ')
-    const text = `Зафиксировать матрицу за ${periodTitle(value)} (${who})?\n\nСохранятся плановые цены, названия, товары, поставщики и кто на что назначен — как сейчас в матрице программы (если Google-таблицу меняли — сначала «Обновить из таблицы» в «Фиксации матрицы»). Привязки остаются в Справочниках, закупки из iiko обновляются как обычно.` +
-      (exactFixed ? '\n\nЗа этот месяц матрица уже зафиксирована — она заменится сегодняшней.' : '') +
-      (inside.length ? `\n\nВнутри месяца есть фиксации за отрезки:\n${inside.map((x) => '• ' + x.label).join('\n')}\nОни будут удалены — их заменит месячная.` : '')
+    const text = `Сохранить матрицу за ${periodTitle(value)} (${who})?\n\nСохранятся плановые цены, названия, товары, поставщики и кто на что назначен — как сейчас в матрице программы (если Google-таблицу меняли — сначала «Обновить матрицу» в «Сохранении матрицы»). Привязки остаются в Справочниках, закупки из iiko обновляются как обычно.` +
+      (exactFixed ? '\n\nЗа этот месяц матрица уже сохранена — она заменится сегодняшней.' : '') +
+      (inside.length ? `\n\nВнутри месяца есть сохранённые цены за отрезки:\n${inside.map((x) => '• ' + x.label).join('\n')}\nОни будут удалены — их заменит месячная.` : '')
     if (!window.confirm(text)) return
     setBusy('fix'); setMsg(null)
     try {
@@ -148,9 +148,9 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
         else if (!/ID таблицы/.test(r.message ?? '')) problems.push(`${name}: ${r.message ?? 'ошибка'}`)
       }
       // отрезки внутри месяца удаляем, только если записались ВСЕ выбранные таблицы
-      if (done && !problems.length) for (const x of inside) if (!(await deleteMatrixSnapshot(x.period, x.tab))) problems.push(`не удалось удалить фиксацию «${x.label}» — удалите её в «Фиксация матрицы»`)
+      if (done && !problems.length) for (const x of inside) if (!(await deleteMatrixSnapshot(x.period, x.tab))) problems.push(`не удалось удалить сохранённую матрицу «${x.label}» — удалите её в «Сохранении матрицы»`)
       await refreshMatrix(); loadSnaps()
-      setMsg(problems.length || !done ? { ok: false, text: 'Не получилось полностью: ' + (problems.join('; ') || 'таблица Google не подключена') } : { ok: true, text: `Матрица за ${periodTitle(value)} зафиксирована (${who})` })
+      setMsg(problems.length || !done ? { ok: false, text: 'Не получилось полностью: ' + (problems.join('; ') || 'таблица Google не подключена') } : { ok: true, text: `Матрица за ${periodTitle(value)} сохранена (${who})` })
     } finally { setBusy(null) }
   }
 
@@ -187,7 +187,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
                   const future = k > thisMonth, on = value === k, isLoaded = loaded.has(k), isFixed = fixedIn(k)
                   return (
                     <button key={k} disabled={future} onClick={() => pick(k)}
-                      title={future ? '' : `${MONTHS[i]} ${year}: ${isLoaded ? 'закупки загружены' : 'закупки ещё не загружены'}${isFixed ? ', матрица зафиксирована' : ''}`}
+                      title={future ? '' : `${MONTHS[i]} ${year}: ${isLoaded ? 'закупки загружены' : 'закупки ещё не загружены'}${isFixed ? ', матрица сохранена' : ''}`}
                       className={`relative flex h-11 flex-col items-center justify-center rounded-lg border text-sm transition-colors disabled:cursor-default disabled:opacity-30 ${on ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-700 text-fg-200 hover:border-ink-500 hover:bg-ink-800'}`}>
                       <span>{n}</span>
                       <span className="mt-0.5 flex h-2.5 items-center gap-1">
@@ -200,7 +200,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
               </div>
               <div className="mt-2 flex items-center gap-3 text-[11px] text-fg-500">
                 <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />закупки загружены</span>
-                {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><ILock className="text-amber-300" width={10} height={10} />матрица зафиксирована</span>}
+                {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><ILock className="text-amber-300" width={10} height={10} />матрица сохранена</span>}
               </div>
             </div>
           ) : (
@@ -246,7 +246,7 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
             {MATRIX_SNAPSHOTS && (
               <div className="flex items-start gap-2">
                 <ILock className={`mt-0.5 shrink-0 ${exactFixed ? 'text-amber-300' : 'text-fg-600'}`} width={11} height={11} />
-                <span className="text-fg-400">{exactFixed ? `Матрица зафиксирована: ${fixedCities.map(cityName).join(', ')}` : `Матрица и цены берутся: ${matrixPriceLabel ?? '—'}`}{fixedTabs ? ` · отдельно зафиксировано ресторанов: ${fixedTabs}` : ''}</span>
+                <span className="text-fg-400">{exactFixed ? `Матрица сохранена: ${fixedCities.map(cityName).join(', ')}` : `Матрица и цены берутся: ${matrixPriceLabel ?? '—'}`}{fixedTabs ? ` · отдельно сохранено ресторанов: ${fixedTabs}` : ''}</span>
               </div>
             )}
             <div className="flex gap-2 pt-1">
@@ -255,9 +255,9 @@ export default function PeriodPicker({ periods, value, onChange, city = null }: 
                 <ISync className={busy === 'load' ? 'animate-spin' : ''} width={13} height={13} />{have.length ? 'Обновить из iiko' : 'Загрузить из iiko'}{city ? ` (${city})` : ''}
               </button>
               {canFix && (
-                <button onClick={doFix} disabled={working} title="Зафиксировать матрицу за этот месяц: цены, названия, товары, поставщики — как сейчас в таблице. Другие месяцы не меняются."
+                <button onClick={doFix} disabled={working} title="Сохранить матрицу за этот месяц: цены, названия, товары, поставщики — как сейчас в таблице. Другие месяцы не меняются."
                   className="btn h-9 flex-1 border border-amber-500/40 bg-amber-500/10 text-xs text-fg-100 hover:bg-amber-500/20 disabled:opacity-50">
-                  <ILock width={12} height={12} />{exactFixed ? 'Зафиксировать заново' : 'Зафиксировать матрицу'}
+                  <ILock width={12} height={12} />{exactFixed ? 'Сохранить заново' : 'Сохранить матрицу'}
                 </button>
               )}
             </div>

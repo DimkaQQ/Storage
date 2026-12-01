@@ -683,10 +683,10 @@ async function matrixSyncHandler(req, res) {
     if (rawPeriod != null && (typeof rawPeriod !== 'string' || !isValidPeriod(rawPeriod))) {
       return res.status(400).json({ ok: false, message: 'Период должен быть месяцем (ГГГГ-ММ, например 2026-06) или отрезком (ГГГГ-ММ-ДД..ГГГГ-ММ-ДД, не длиннее ~3 месяцев)' })
     }
-    // Без периода («Обновить из таблицы» в «Фиксации матрицы») — таблица города читается в общую матрицу программы (matrix.json) целиком:
+    // Без периода («Обновить матрицу» в «Сохранении матрицы») — таблица города читается в общую матрицу программы (matrix.json) целиком:
     // новые строки добавляются, цены обновляются, удалённые из таблицы строки уходят. Зафиксированные месяцы (снимки) не меняются.
     // С периодом — ФИКСАЦИЯ: Google-таблица НЕ читается, общая матрица города (или одного ресторана) как есть копируется в снимок
-    // за этот период. Поэтому перед фиксацией нужно «Обновить из таблицы», если таблицу меняли.
+    // за этот период. Поэтому перед фиксацией нужно «Обновить матрицу», если таблицу меняли.
     const period = rawPeriod ?? null
     const excludeTabs = excludedTabsOf(settings)
     const keysV2 = settings.matrixKeysV2 === true // включается командой migrate-keys.js после переноса старых связей
@@ -762,10 +762,10 @@ function fixMatrixFromBase(req, res, { orgId, period, tab, target }) {
   const names = new Set(Object.values(base?.restaurantNames ?? {}))
   const cityTabs = (base?.tabsByTarget?.[target] ?? []).filter((n) => names.has(n))
   const cityRu = target === 'astana' ? 'Астана' : 'Алматы'
-  if (!base || !cityTabs.length) return res.status(409).json({ ok: false, message: `Матрицы (${cityRu}) в программе ещё нет — сначала нажмите «Обновить из таблицы» в «Фиксации матрицы»` })
+  if (!base || !cityTabs.length) return res.status(409).json({ ok: false, message: `Матрицы (${cityRu}) в программе ещё нет — сначала нажмите «Обновить матрицу» в «Сохранении матрицы»` })
   if (tab) {
     const hit = cityTabs.find((n) => normKey(n) === normKey(tab))
-    if (!hit) return res.status(400).json({ ok: false, message: `Вкладки «${tab}» нет в матрице (${cityRu}). Если её недавно добавили в таблицу — нажмите «Обновить из таблицы» в «Фиксации матрицы»` })
+    if (!hit) return res.status(400).json({ ok: false, message: `Вкладки «${tab}» нет в матрице (${cityRu}). Если её недавно добавили в таблицу — нажмите «Обновить матрицу» в «Сохранении матрицы»` })
     const slice = sliceMatching(base, [hit])
     saveMatrixTabSnapshot(orgId, hit, period, slice)
     return res.json({ ok: true, target, period, tab: hit, rows: rowKeys(slice).length, syncedAt: base.syncedAt?.[target] ?? null })
@@ -807,11 +807,11 @@ function startMatrixJob(req, res) {
     // в журнал — по итогу: что реально получилось (повторные нажатия, отклонённые запросом «занято» и сбои не дают ложных записей)
     const fix = !!(req.body?.period || req.body?.tab)
     const where = [req.body?.period && isValidPeriod(req.body.period) ? `за ${periodLabelFor(req.body.period)}` : '', req.body?.tab ? `вкладка ${req.body.tab}` : '', req.body?.target ? `таблица ${req.body.target === 'astana' ? 'Астаны' : 'Алматы'}` : ''].filter(Boolean).join(', ')
-    if (out.body?.ok) audit(req, fix ? CAT.PRICES : CAT.DATA, fix ? 'Зафиксировал матрицу' : 'Обновил матрицу из Google-таблицы', where)
-    else if (fix) audit(req, CAT.PRICES, 'Не удалось зафиксировать матрицу', [where, String(out.body?.message || '').slice(0, 150)].filter(Boolean).join(': '))
+    if (out.body?.ok) audit(req, fix ? CAT.PRICES : CAT.DATA, fix ? 'Сохранил матрицу' : 'Обновил матрицу из Google-таблицы', where)
+    else if (fix) audit(req, CAT.PRICES, 'Не удалось сохранить матрицу', [where, String(out.body?.message || '').slice(0, 150)].filter(Boolean).join(': '))
   })
 }
-// «Обновить из таблицы» (Google-таблица → общая матрица: строки и цены) и ФИКСАЦИЯ матрицы за период (period/tab) —
+// «Обновить матрицу» (Google-таблица → общая матрица: строки и цены) и ФИКСАЦИЯ матрицы за период (period/tab) —
 // любому вошедшему пользователю (решение заказчика 29.11.2026: сотрудники тоже обновляют и фиксируют матрицу).
 app.post('/api/matrix/sync', requireAuth, (req, res, next) => {
   next()
@@ -843,7 +843,7 @@ app.delete('/api/matrix/snapshots', requireAuth, (req, res) => {
     if (!fixed) return res.status(403).json({ ok: false, message: 'Удалять ранее сохранённые цены может только администратор' })
   }
   const okDel = tab ? deleteMatrixTabSnapshot(req.auth.orgId, tab, period) : deleteMatrixSnapshot(req.auth.orgId, period)
-  if (okDel) audit(req, CAT.PRICES, 'Удалил зафиксированные цены', `за ${periodLabelFor(period)}${tab ? `, вкладка ${tab}` : ''}`)
+  if (okDel) audit(req, CAT.PRICES, 'Удалил сохранённую матрицу', `за ${periodLabelFor(period)}${tab ? `, вкладка ${tab}` : ''}`)
   res.json({ ok: okDel })
 })
 app.get('/api/matrix/snapshots', requireAuth, (req, res) => {
