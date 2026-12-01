@@ -82,6 +82,21 @@
   --shadow-card-hover: 0 1px 0 0 rgba(255,255,255,0.8) inset, 0 16px 32px -16px rgba(15,23,42,0.18), 0 0 0 1px rgb(var(--brand-500) / 0.12);
 }
 
+/* Светлая тема + цвет (data-accent): те же оттенки, что у тёмных тем, но 300/400 (текст и иконки цвета) темнее — чтобы
+   читались на белом; 500/600 — кнопки и заливки. Индиго — значения из самого :root[data-theme="light"]. */
+:root[data-theme="light"][data-accent="amethyst"] {
+  --brand-50: 245 243 255; --brand-300: 124 58 237; --brand-400: 109 40 217;
+  --brand-500: 139 92 246; --brand-600: 124 58 237;
+}
+:root[data-theme="light"][data-accent="cyan"] {
+  --brand-50: 236 254 255; --brand-300: 8 145 178; --brand-400: 14 116 144;
+  --brand-500: 8 145 178; --brand-600: 14 116 144;
+}
+:root[data-theme="light"][data-accent="fuchsia"] {
+  --brand-50: 253 242 248; --brand-300: 219 39 119; --brand-400: 190 24 93;
+  --brand-500: 219 39 119; --brand-600: 190 24 93;
+}
+
 /* Светлая тема: полупрозрачные «выбранные» заливки (brand/10…20) на белом почти не видны — делаем их плотнее */
 :root[data-theme="light"] .bg-brand-500\/10, :root[data-theme="light"] .bg-brand-500\/15, :root[data-theme="light"] .bg-brand-500\/20 {
   background-color: rgb(var(--brand-500) / 0.2);
