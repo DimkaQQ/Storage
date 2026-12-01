@@ -6,7 +6,7 @@ import { COLUMN_RESIZE } from '../lib/features'
 import { useClickOutside } from '../lib/hooks'
 import { StatusBadge, InfoTip } from '../components/ui'
 import HoverName from '../components/HoverName'
-import PeriodPicker from '../components/PeriodPicker'
+import PeriodPicker, { periodTitle } from '../components/PeriodPicker'
 import MultiSelectFilter, { FilterOption } from '../components/MultiSelectFilter'
 import { ISearch, ISort, ISync, IDownload, IArrowUp, IArrowDown, IEdit, IClose, ICheck, IChevron } from '../components/icons'
 
@@ -65,7 +65,7 @@ const STATUS_FILTERS: { id: Status; label: string }[] = [
 const packLabel = (r: { pack?: string }) => String(r.pack ?? '').trim()
 
 export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: Row[]; city?: string | null; noData?: boolean; headerSlot?: HTMLElement | null }) {
-  const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey, setPeriod } = useEdits()
+  const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey } = useEdits()
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
   const updBusy = useRef(false)
   // Ширина колонок таблицы: пока не трогали — как раньше (проценты от ширины); потянули за край заголовка — колонки в пикселях,
@@ -103,7 +103,11 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
     </span>
   )
   const [updRunning, setUpdRunning] = useState(false)
-  const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdRunning(true); setUpdMsg(null); try { setUpdMsg(await updateAll(city)) } finally { updBusy.current = false; setUpdRunning(false) } }
+  // даты загрузки из iiko; не выбирали — открытый месяц
+  const [loadPeriod, setLoadPeriod] = useState<string | null>(null)
+  // сменили месяц проверки в шапке — даты загрузки снова «этот месяц» (иначе «Обновить iiko» грузил бы старые даты)
+  useEffect(() => { setLoadPeriod(null) }, [periodKey])
+  const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdRunning(true); setUpdMsg(null); try { setUpdMsg(await updateAll(city, loadPeriod ?? periodKey)) } finally { updBusy.current = false; setUpdRunning(false) } }
   useEffect(() => { setUpdMsg(null) }, [period, city])
   // Обновление может запустить другой пользователь: пока страница открыта, раз в 6 секунд смотрим статус (кнопка тогда показывает «идёт
   // обновление»), а когда чужое обновление закончилось — сами перечитываем данные
@@ -468,9 +472,10 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
             <span className={`h-1.5 w-1.5 rounded-full ${moneyMode ? 'bg-brand-400' : 'bg-slate-600'}`} />
             {moneyMode ? <><span className="hidden 2xl:inline">Общ. сумма закупки</span><span className="2xl:hidden">Сумма</span></> : <><span className="hidden 2xl:inline">тенге за 1кг</span><span className="2xl:hidden">₸/кг</span></>}
           </button>
-          {/* период закупок — рядом с «Обновить iiko»: выбрали месяц или даты — загрузили что нужно */}
-          <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} city={city ?? null} />
-            <button onClick={runUpdate} disabled={syncing} title={`Обновить iiko: ${city || 'все города'}, ${period || 'выбранный период'}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Сохранении матрицы»). Период — слева, город — в шапке.`}
+          {/* даты загрузки из iiko (только «Свои даты»): меняют ТОЛЬКО то, что загрузит «Обновить iiko», экран остаётся на месяце из шапки */}
+          <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={setLoadPeriod} only="days" compact applyLabel="Загружать"
+            title={`За какие даты загрузить данные из iiko кнопкой «Обновить iiko»: ${periodTitle(loadPeriod ?? periodKey)}. Месяц проверки — в шапке.`} />
+            <button onClick={runUpdate} disabled={syncing} title={`Обновить iiko: ${city || 'все города'}, ${periodTitle(loadPeriod ?? periodKey)}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Сохранении матрицы»). Даты — слева, город и месяц проверки — в шапке.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
               <ISync width={16} height={16} className={syncing ? 'animate-spin' : ''} /> {syncing ? (updateStep || (updRunning ? 'Обновляю…' : 'Идёт обновление…')) : 'Обновить iiko'}
             </button>

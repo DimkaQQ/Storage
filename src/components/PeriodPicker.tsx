@@ -33,10 +33,17 @@ export function periodTitle(p: string): string {
   return `${a} – ${+r[6]} ${MONTHS_G[+r[5] - 1]} ${r[4]}`
 }
 
-// city — больше не нужен (был для кнопки «Загрузить из iiko»), оставлен в пропсах ради совместимости вызовов
-export default function PeriodPicker({ periods, value, onChange }: { periods: PeriodMeta[]; value: string; onChange: (period: string) => void; city?: string | null }) {
+/**
+ * only: 'month' — только сетка месяцев (шапка Проверки цен: «Матрица: <месяц>» — месяц проверки и его матрица);
+ *       'days'  — только «Свои даты» (у «Обновить iiko»: за какие даты загрузить, больше ничего не меняет).
+ * compact — маленькая кнопка; prefix — подпись перед значением; title — подсказка кнопки. city — не используется (совместимость).
+ */
+export default function PeriodPicker({ periods, value, onChange, only, compact, prefix, title, applyLabel = 'Показать' }: {
+  periods: PeriodMeta[]; value: string; onChange: (period: string) => void; city?: string | null
+  only?: 'month' | 'days'; compact?: boolean; prefix?: string; title?: string; applyLabel?: string
+}) {
   const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<'month' | 'days'>(MONTH_RE.test(value) ? 'month' : 'days')
+  const [tab, setTab] = useState<'month' | 'days'>(only ?? (MONTH_RE.test(value) ? 'month' : 'days'))
   const today = ymd(new Date())
   const minYear = new Date().getFullYear() - 3 // не раньше трёх лет назад
   const vb = boundsOf(value)
@@ -61,7 +68,7 @@ export default function PeriodPicker({ periods, value, onChange }: { periods: Pe
     const b = boundsOf(value)
     setYear(Number((b?.a ?? today).slice(0, 4))); setView((b?.a ?? today).slice(0, 7))
     setSelA(b && !MONTH_RE.test(value) ? b.a : null); setSelB(b && !MONTH_RE.test(value) ? b.b : null)
-    setTab(MONTH_RE.test(value) ? 'month' : 'days')
+    setTab(only ?? (MONTH_RE.test(value) ? 'month' : 'days'))
     loadSnaps()
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -103,17 +110,19 @@ export default function PeriodPicker({ periods, value, onChange }: { periods: Pe
 
   return (
     <div className="relative" ref={ref}>
-      <button onClick={() => setOpen((o) => !o)} className="btn h-10 w-[200px] justify-between border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100 hover:border-ink-500">
+      <button onClick={() => setOpen((o) => !o)} title={title}
+        className={`btn h-10 justify-between border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 ${compact ? 'max-w-[11rem] gap-1.5 px-2.5 text-xs' : prefix ? 'shrink-0 gap-2 whitespace-nowrap px-3 text-sm' : 'w-[200px] px-3 text-sm'}`}>
         <span className="flex min-w-0 items-center gap-1.5">
           <IClock className="shrink-0 text-brand-300" width={14} height={14} />
-          <span className="truncate">{label}</span>
+          <span className="truncate">{prefix && <span className="text-fg-500">{prefix} </span>}{label}</span>
         </span>
         <IChevron className={`shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} width={13} height={13} />
       </button>
 
       {open && (
         <div className="animate-scale-in absolute right-0 z-30 mt-2 w-[330px] max-w-[calc(100vw-24px)] origin-top-right overflow-hidden rounded-xl border border-ink-700 bg-ink-850 shadow-card">
-          <div className="flex gap-1 border-b border-ink-700/60 p-2">{tabBtn('month', 'Месяц')}{tabBtn('days', 'Свои даты')}</div>
+          {only ? <div className="border-b border-ink-700/60 px-3 py-2 text-xs font-semibold text-fg-400">{only === 'month' ? 'Месяц проверки и его матрица' : 'Даты загрузки из iiko'}</div>
+            : <div className="flex gap-1 border-b border-ink-700/60 p-2">{tabBtn('month', 'Месяц')}{tabBtn('days', 'Свои даты')}</div>}
 
           {tab === 'month' ? (
             <div className="p-3">
@@ -168,7 +177,7 @@ export default function PeriodPicker({ periods, value, onChange }: { periods: Pe
                 {quick.map(([t, k]) => <button key={t} onClick={() => pick(k)} className={`rounded-full border px-2.5 py-1 text-[11px] ${value === k ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-600 text-fg-300 hover:border-ink-500'}`}>{t}</button>)}
               </div>
               <button onClick={() => draft && pick(draft)} disabled={!draft} className="btn mt-2 h-9 w-full border border-brand-500/50 bg-brand-500/15 text-xs text-fg-50 hover:bg-brand-500/25 disabled:opacity-50">
-                {draft ? `Показать: ${periodTitle(draft)}` : 'Нажмите первый и последний день'}
+                {draft ? `${applyLabel}: ${periodTitle(draft)}` : 'Нажмите первый и последний день'}
               </button>
             </div>
           )}

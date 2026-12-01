@@ -235,7 +235,8 @@ interface Ctx {
   status: SyncStatus | null
   syncing: boolean
   // «Обновить» в Проверке цен: закупки из iiko за открытый период + пересчёт. Матрица из Google-таблицы обновляется в «Сохранении матрицы»
-  updateAll: (city?: string | null) => Promise<{ ok: boolean; message: string }>
+  // period — за какие даты/месяц грузить из iiko (по умолчанию — открытый период); экран остаётся на открытом периоде
+  updateAll: (city?: string | null, period?: string | null) => Promise<{ ok: boolean; message: string }>
   updateStep: string
   // растёт, когда данные или матрица на сервере изменились (обновление, фиксация цен): по нему страницы сбрасывают свои кэши
   dataVersion: number
@@ -612,9 +613,9 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   const [updateStep, setUpdateStep] = useState('')
   const [dataVersion, setDataVersion] = useState(0)
   const bumpData = useCallback(() => setDataVersion((n) => n + 1), [])
-  const updateAll = useCallback(async (city?: string | null): Promise<{ ok: boolean; message: string }> => {
+  const updateAll = useCallback(async (city?: string | null, period?: string | null): Promise<{ ok: boolean; message: string }> => {
     setSyncing(true)
-    const key = periodKeyRef.current
+    const key = period || periodKeyRef.current
     const problems: string[] = []
     try {
       let months: string[] = []

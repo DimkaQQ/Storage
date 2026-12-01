@@ -200,7 +200,7 @@ export default function App() {
                 {page === 'dynamics' ? <p className="truncate text-xs text-fg-500">История закупочной цены позиции по загруженным периодам</p> : page === 'data' ? null : <p className="truncate text-xs text-fg-500" title={`Период: ${period}${matrixPriceLabel ? ` · Плановые цены: ${matrixPriceLabel}` : ''}`}>
                   Период: <span className="text-fg-300">{period}</span>
                   {/* в Проверке цен матрица видна отдельной плашкой справа — в подписи только период */}
-                  {matrixPriceLabel && page !== 'pricecheck' && <span title="Для сверки берутся плановые цены, действовавшие в первый день этого периода"> · Плановые цены: <span className="text-fg-300">{matrixPriceLabel}</span></span>}
+                  {matrixPriceLabel && <span title="Для сверки берутся плановые цены, действовавшие в первый день этого периода"> · Плановые цены: <span className="text-fg-300">{matrixPriceLabel}</span></span>}
                 </p>}
               </div>
               <div className="flex shrink-0 items-center justify-end gap-2">
@@ -208,12 +208,11 @@ export default function App() {
                     фильтров), чтобы не мешался в одном ряду с выбором точек. */}
                 {themeBeforeFilters && <ThemePicker />}
                 {showPeriodPicker && <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} />}
+                {/* Проверка цен: в шапке — месяц проверки («Матрица: <месяц>», только месяцы — его закупки и его матрица);
+                    даты загрузки из iiko выбираются отдельно, у «Обновить iiko» */}
                 {page === 'pricecheck' && (
-                  <span title={`С какой матрицей сравниваются закупки выбранного периода: ${matrixPriceLabel ?? 'матрица не загружена'}. Сохранить или обновить матрицу — в «Сохранении матрицы».`}
-                    className="inline-flex h-10 min-w-0 max-w-[14rem] shrink items-center gap-2 rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100">
-                    <ILayers width={15} height={15} className="shrink-0 text-brand-300" />
-                    <span className="truncate"><span className="hidden text-fg-500 2xl:inline">Матрица: </span>{matrixPriceLabel ?? 'не загружена'}</span>
-                  </span>
+                  <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} only="month" prefix="Матрица:"
+                    title={`Месяц проверки: закупки и матрица этого месяца. Плановые цены: ${matrixPriceLabel ?? 'матрица не загружена'}`} />
                 )}
                 {showFilters && categories.length > 1 && (
                   <FilterDropdown label="Категория закупок" icon={ILayers} value={activeCategory} options={categories} onChange={setActiveCategory} />
