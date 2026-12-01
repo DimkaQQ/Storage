@@ -155,17 +155,17 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
                       title={future ? '' : `${MONTHS[i]} ${year}: ${isLoaded ? 'данные из iiko загружены' : 'данные из iiko ещё не загружены'}${isFixed ? ', матрица записана' : ''}`}
                       className={`relative flex h-11 flex-col items-center justify-center rounded-lg border text-sm transition-colors disabled:cursor-default disabled:opacity-30 ${on ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-700 text-fg-200 hover:border-ink-500 hover:bg-ink-800'}`}>
                       <span>{n}</span>
-                      <span className="mt-0.5 flex h-2.5 items-center gap-1">
-                        {isLoaded && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
-                        {isFixed && <ILock className="text-amber-300" width={10} height={10} />}
+                      <span className="mt-0.5 flex h-3.5 items-center gap-1">
+                        {isLoaded && <span className="h-2 w-2 rounded-full bg-good" />}
+                        {isFixed && <span className="grid h-3.5 w-3.5 place-items-center rounded-full bg-warn text-[rgb(var(--ink-850))] shadow-sm"><ILock width={9} height={9} strokeWidth={2.5} /></span>}
                       </span>
                     </button>
                   )
                 })}
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-500">
-                <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />данные из iiko загружены</span>
-                {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><ILock className="text-amber-300" width={10} height={10} />матрица записана</span>}
+                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-good" />данные из iiko загружены</span>
+                {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><span className="grid h-3.5 w-3.5 place-items-center rounded-full bg-warn text-[rgb(var(--ink-850))] shadow-sm"><ILock width={9} height={9} strokeWidth={2.5} /></span>матрица записана</span>}
               </div>
             </div>
           ) : (
