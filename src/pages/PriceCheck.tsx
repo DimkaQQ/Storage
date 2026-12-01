@@ -157,8 +157,8 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'supplier', dir: 1 })
   // Переключатель двух версий расчёта Плана/Факта/Δ (см. комментарий у
   // factMoneyOf выше) — временно, чтобы показать заказчику обе сразу без
-  // пересборки/переключения веток. По умолчанию — новая (деньги).
-  const [moneyMode, setMoneyMode] = useState(true)
+  // пересборки/переключения веток. По умолчанию — «тенге за 1кг».
+  const [moneyMode, setMoneyMode] = useState(false) // по умолчанию «тенге за 1кг» (решение заказчика 1.12.2026); «Общ. сумма закупки» — переключателем
   const factOf = moneyMode ? factMoneyOf : factUnitOf
   const planOf = moneyMode ? planMoneyOf : planUnitOf
   const diffOf = moneyMode ? diffMoneyOf : diffUnitOf
