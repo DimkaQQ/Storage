@@ -71,9 +71,12 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
   // Ширина колонок таблицы: пока не трогали — как раньше (проценты от ширины); потянули за край заголовка — колонки в пикселях,
   // запоминаются в этом браузере (localStorage), двойной клик по краю — вернуть как было
   const COLS_KEY = 'pricecheck-col-widths'
+  // минимальная ширина каждой колонки (ресторан, поставщик, товар, цена матрицы, цена iiko, дельта, статус, заметка): меньше — заголовок
+  // со значком сортировки и значок статуса не помещаются, колонки начинают наезжать друг на друга
+  const MIN_COLS = [116, 128, 124, 96, 96, 96, 116, 90]
   const [colW, setColW] = useState<number[] | null>(() => {
     if (!COLUMN_RESIZE) return null
-    try { const v = JSON.parse(localStorage.getItem(COLS_KEY) ?? 'null'); return Array.isArray(v) && v.length === 8 && v.every((x) => typeof x === 'number' && x > 0) ? v : null } catch { return null }
+    try { const v = JSON.parse(localStorage.getItem(COLS_KEY) ?? 'null'); return Array.isArray(v) && v.length === 8 && v.every((x) => typeof x === 'number' && x > 0) ? v.map((x: number, j: number) => Math.max(MIN_COLS[j], x)) : null /* старые ширины меньше минимума подтягиваем */ } catch { return null }
   })
   const headRowRef = useRef<HTMLTableRowElement>(null)
   const startResize = (i: number, e: React.PointerEvent) => {
@@ -83,7 +86,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
     if (base.length !== 8) return
     const x0 = e.clientX
     let last = base, moved = false
-    const move = (ev: PointerEvent) => { moved = true; last = base.map((w, j) => (j === i ? Math.max(48, Math.round(w + ev.clientX - x0)) : w)); setColW(last) }
+    const move = (ev: PointerEvent) => { moved = true; last = base.map((w, j) => (j === i ? Math.max(MIN_COLS[j], Math.round(w + ev.clientX - x0)) : w)); setColW(last) }
     const up = () => {
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up)
       document.body.style.cursor = ''; document.body.style.userSelect = ''
@@ -523,8 +526,8 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                 <Th onClick={() => setSortKey('plan')} sort={sort} k="plan" center width={colW ? undefined : 'w-[11%]'} longLabel resizer={resizer(3)}>Цена в тенге из матрицы сырья</Th>
                 <Th onClick={() => setSortKey('sum')} sort={sort} k="sum" center width={colW ? undefined : 'w-[11%]'} longLabel resizer={resizer(4)}>Цена в тенге отчёт о закупках из iiko</Th>
                 <Th onClick={() => setSortKey('diff')} sort={sort} k="diff" center width={colW ? undefined : 'w-[10%]'} resizer={resizer(5)}>Дельта</Th>
-                <th className={`th relative text-center ${colW ? '' : 'w-[11%]'}`}>Статус{resizer(6)}</th>
-                <th className={`th relative pl-[6px] pr-2 text-center ${colW ? '' : 'w-[6%]'}`}>Заметка{resizer(7)}</th>
+                <th className={`th relative text-center [overflow-wrap:anywhere] ${colW ? '' : 'w-[11%]'}`}>Статус{resizer(6)}</th>
+                <th className={`th relative pl-[6px] pr-2 text-center [overflow-wrap:anywhere] ${colW ? '' : 'w-[6%]'}`}>Заметка{resizer(7)}</th>
               </tr>
             </thead>
             <tbody>
@@ -728,7 +731,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
               )})}
             </tbody>
           </table>
-          {shown.length === 0 && <div className="py-12 text-center text-sm text-fg-500">{noData ? 'За этот период данных ещё нет — нажмите «Обновить», чтобы загрузить закупки из iiko.' : 'Ничего не найдено по заданным фильтрам.'}</div>}
+          {shown.length === 0 && <div className="py-12 text-center text-sm text-fg-500">{noData ? 'За этот период данных ещё нет — выберите «Период загрузки» и нажмите «Обновить iiko», чтобы загрузить закупки.' : 'Ничего не найдено по заданным фильтрам.'}</div>}
           {/* Невидимый сентинел для автоподгрузки по скроллу — рендерится, только
               пока есть что ещё подгружать, иначе IntersectionObserver продолжал
               бы наблюдать несуществующий "низ списка" без всякой нужды. */}
@@ -973,8 +976,9 @@ function Th({ children, onClick, sort, k, right, center, width, tight, longLabel
   const on = sort.key === k
   return (
     <th className={`th relative hover:text-fg-300 ${right ? 'text-right' : center ? 'text-center' : ''} ${tight ? 'px-2' : ''} ${longLabel ? 'normal-case tracking-normal leading-snug' : ''} ${width ?? ''}`}>
-      <span className={`inline-flex cursor-pointer items-center gap-1.5 ${right ? 'flex-row-reverse' : ''}`} onClick={onClick}>
-        {children}
+      {/* узкая колонка: текст переносится по любому месту, значок сортировки не наезжает на соседнюю колонку */}
+      <span className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 ${right ? 'flex-row-reverse' : ''}`} onClick={onClick}>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
         {on ? (
           sort.dir === 1
             ? <IArrowUp width={15} height={15} className="shrink-0 text-brand-300" />
