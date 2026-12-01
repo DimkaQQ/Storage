@@ -189,15 +189,18 @@ export default function App() {
                 {saveError}
               </div>
             )}
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-8 py-4">
-              <div className="min-w-0">
-                <h1 className="text-lg font-bold text-fg-50">{nav.find((n) => n.id === page)!.label}</h1>
-                {page === 'dynamics' ? <p className="text-xs text-fg-500">История закупочной цены позиции по загруженным периодам</p> : page === 'data' ? null : <p className="text-xs text-fg-500">
+            {/* Всегда одна строка: заголовок слева (подпись обрезается многоточием, целиком — в подсказке), кнопки справа не переносятся.
+                Раньше длина подписи «Плановые цены: …» менялась от месяца к месяцу, кнопки то помещались, то уходили на вторую строку —
+                шапка «скакала» при переключении периода. */}
+            <div className="flex items-center justify-between gap-4 px-8 py-4">
+              <div className="min-w-0 flex-1">
+                <h1 className="truncate text-lg font-bold text-fg-50">{nav.find((n) => n.id === page)!.label}</h1>
+                {page === 'dynamics' ? <p className="truncate text-xs text-fg-500">История закупочной цены позиции по загруженным периодам</p> : page === 'data' ? null : <p className="truncate text-xs text-fg-500" title={`Период: ${period}${matrixPriceLabel ? ` · Плановые цены: ${matrixPriceLabel}` : ''}`}>
                   Период: <span className="text-fg-300">{period}</span>
                   {matrixPriceLabel && <span title="Для сверки берутся плановые цены, действовавшие в первый день этого периода"> · Плановые цены: <span className="text-fg-300">{matrixPriceLabel}</span></span>}
                 </p>}
               </div>
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex shrink-0 items-center justify-end gap-2">
                 {/* Выбор цветовой схемы — рядом с заголовком страницы (слева от
                     фильтров), чтобы не мешался в одном ряду с выбором точек. */}
                 {themeBeforeFilters && <ThemePicker />}

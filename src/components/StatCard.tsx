@@ -23,7 +23,7 @@ export default function StatCard({
   }
   return (
     <div className="card card-hover animate-fade-up relative overflow-hidden p-5" style={{ animationDelay: `${delay}ms` }}>
-      <div className={`pointer-events-none absolute -right-8 -top-10 h-28 w-28 rounded-full bg-gradient-to-b ${ring[accent]} to-transparent blur-xl`} />
+      <div className={`stat-glow pointer-events-none absolute -right-8 -top-10 h-28 w-28 rounded-full bg-gradient-to-b ${ring[accent]} to-transparent blur-xl`} />
       <div className="flex min-h-[2.5rem] items-start justify-between gap-2">
         <span className="flex items-start gap-1.5 text-xs font-medium leading-snug text-fg-500">
           <span>{label}</span>
