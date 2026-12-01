@@ -211,8 +211,8 @@ export default function App() {
                 {/* Проверка цен: в шапке — месяц проверки («Матрица: <месяц>», только месяцы — его закупки и его матрица);
                     даты загрузки из iiko выбираются отдельно, у «Обновить iiko» */}
                 {page === 'pricecheck' && (
-                  <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} only="month" prefix="Матрица:"
-                    title={`Месяц проверки: закупки и матрица этого месяца. Плановые цены: ${matrixPriceLabel ?? 'матрица не загружена'}`} />
+                  <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} only="month" fixedLabel="Загрузки (матрицы)"
+                    title={`Выбор месяца проверки (сейчас: ${period}): закупки и матрица этого месяца. Плановые цены: ${matrixPriceLabel ?? 'матрица не загружена'}`} />
                 )}
                 {showFilters && categories.length > 1 && (
                   <FilterDropdown label="Категория закупок" icon={ILayers} value={activeCategory} options={categories} onChange={setActiveCategory} />

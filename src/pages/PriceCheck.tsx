@@ -473,7 +473,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
             {moneyMode ? 'Общ. сумма закупки' : 'тенге за 1кг'}
           </button>
           {/* даты загрузки из iiko (только «Свои даты»): меняют ТОЛЬКО то, что загрузит «Обновить iiko», экран остаётся на месяце из шапки */}
-          <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={setLoadPeriod} only="days" compact applyLabel="Загружать"
+          <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={setLoadPeriod} only="days" compact prefix="Период загрузки:" applyLabel="Загружать"
             title={`За какие даты загрузить данные из iiko кнопкой «Обновить iiko»: ${periodTitle(loadPeriod ?? periodKey)}. Месяц проверки — в шапке.`} />
             <button onClick={runUpdate} disabled={syncing} title={`Обновить iiko: ${city || 'все города'}, ${periodTitle(loadPeriod ?? periodKey)}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Сохранении матрицы»). Даты — слева, город и месяц проверки — в шапке.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">

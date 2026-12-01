@@ -48,9 +48,11 @@ export function periodTitle(p: string): string {
  *       'days'  — только «Свои даты» (у «Обновить iiko»: за какие даты загрузить, больше ничего не меняет).
  * compact — маленькая кнопка; prefix — подпись перед значением; title — подсказка кнопки. city — не используется (совместимость).
  */
-export default function PeriodPicker({ periods, value, onChange, only, compact, prefix, title, applyLabel = 'Показать' }: {
+export default function PeriodPicker({ periods, value, onChange, only, compact, prefix, title, applyLabel = 'Показать', fixedLabel }: {
   periods: PeriodMeta[]; value: string; onChange: (period: string) => void; city?: string | null
   only?: 'month' | 'days'; compact?: boolean; prefix?: string; title?: string; applyLabel?: string
+  /** постоянная надпись кнопки вместо выбранного периода (шапка Проверки цен: «Загрузки (матрицы)») */
+  fixedLabel?: string
 }) {
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'month' | 'days'>(only ?? (MONTH_RE.test(value) ? 'month' : 'days'))
@@ -126,10 +128,10 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
   return (
     <div className="relative" ref={ref}>
       <button onClick={() => setOpen((o) => !o)} title={title}
-        className={`btn h-10 justify-between border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 ${compact ? 'max-w-[8.5rem] shrink-0 gap-1 px-2 text-xs' : prefix ? 'shrink-0 gap-2 whitespace-nowrap px-3 text-sm' : 'w-[200px] px-3 text-sm'}`}>
+        className={`btn h-10 justify-between border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 ${compact ? 'shrink-0 gap-1 whitespace-nowrap px-2 text-xs' : prefix || fixedLabel ? 'shrink-0 gap-2 whitespace-nowrap px-3 text-sm' : 'w-[200px] px-3 text-sm'}`}>
         <span className="flex min-w-0 items-center gap-1.5">
           <IClock className="shrink-0 text-brand-300" width={14} height={14} />
-          <span className="truncate">{prefix && <span className="text-fg-500">{prefix} </span>}{compact ? shortTitle(value) : label}</span>
+          <span className="truncate">{fixedLabel ?? <>{prefix && <span className="text-fg-500">{prefix} </span>}{compact ? shortTitle(value) : label}</>}</span>
         </span>
         <IChevron className={`shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} width={13} height={13} />
       </button>
