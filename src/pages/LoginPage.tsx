@@ -34,17 +34,17 @@ export default function LoginPage() {
 
         <form onSubmit={submit} className="card space-y-4 p-6">
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-fg-400">Почта</label>
+            <label className="mb-1.5 block text-xs font-medium text-fg-400">Логин</label>
             <input
-              type="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@company.kz"
+              type="text" autoFocus autoComplete="username" autoCapitalize="none" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)}
+              placeholder="Например, Evgeniy"
               className="w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 py-2.5 text-sm text-fg-100 placeholder:text-fg-600 focus:border-brand-500 focus:outline-none"
             />
           </div>
           <div>
             <label className="mb-1.5 block text-xs font-medium text-fg-400">Пароль</label>
             <input
-              type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+              type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
               className="w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 py-2.5 text-sm text-fg-100 placeholder:text-fg-600 focus:border-brand-500 focus:outline-none"
             />

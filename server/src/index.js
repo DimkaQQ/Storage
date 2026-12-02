@@ -7,7 +7,7 @@ import {
   getSettings, saveSettings, getStatus, saveStatus,
   getDataset, saveDataset, getVenues, listDatasetPeriods, getSeedPeriods,
   bootstrapOrgData, bootstrapAccounts,
-  listOrgs, listUsersByOrg, findUserByEmail, createUser, deleteUser, getUser, updateUserPassword,
+  listOrgs, listUsersByOrg, findUserByEmail, createUser, deleteUser, getUser, updateUserPassword, updateUserRole,
   orgDataDir, wipeOrgKeepConnection, clearOrgFiles, CONNECTION_KEYS,
   getEnabledRestaurants, enableRestaurant, disableRestaurant, discoverRestaurants,
   getMatrix, saveMatrix, unionAllMatrices, snapshotMeta, getCatalog, saveCatalog, getMatrixSnapshot, saveMatrixSnapshot, listMatrixSnapshots, deleteMatrixSnapshot, saveMatrixTabSnapshot, getMatrixTabSnapshot, listMatrixTabSnapshots, deleteMatrixTabSnapshot, resolveMatrixFor, exportOrgData, resetOrgData, freezePastMonthsOnce,
@@ -22,7 +22,8 @@ import { composeRange, monthBounds } from './range.js'
 import { buildDataset, resolveLivePeriod, periodLabelFor, cityForRestaurant } from './dataset.js'
 import { isValidPeriod, MONTH_RE } from './period.js'
 import { runIikoProbe } from './iikoProbe.js'
-import { hashPassword, verifyPassword, signToken, requireAuth, requireAdmin, requireDeveloper, isDeveloper } from './auth.js'
+import { hashPassword, verifyPassword, signToken, requireAuth, requireAdmin, requireLevel, requireDeveloper, isDeveloper } from './auth.js'
+import { roleLevel, ROLE_LEVELS } from './roles.js'
 
 const app = express()
 app.use(express.json({ limit: '2mb' }))
@@ -172,22 +173,26 @@ async function runSync(orgId, trigger, explicitPeriod, city) {
 
 /* ---------- auth API (no token required to log in) ---------- */
 
+// Пользователь для фронтенда: role — цифра (6/5/4/2), email — логин (историческое имя поля)
+const publicUser = (user) => ({ id: user.id, email: user.email, orgId: user.orgId, role: roleLevel(user.role), developer: isDeveloper(user) })
+
 app.post('/api/auth/login', (req, res) => {
-  const { email, password } = req.body || {}
-  const user = email && findUserByEmail(email)
+  const { login, email, password } = req.body || {}
+  const name = typeof login === 'string' && login.trim() ? login : email
+  const user = typeof name === 'string' && name.trim() ? findUserByEmail(name) : null
   if (!user || !verifyPassword(password || '', user.passwordHash)) {
     if (user) auditFailedLogin(user)
-    return res.status(401).json({ ok: false, message: 'Неверная почта или пароль' })
+    return res.status(401).json({ ok: false, message: 'Неверный логин или пароль' })
   }
   auditUser(user, CAT.LOGIN, 'Вошёл в программу')
   const token = signToken(user)
-  res.json({ ok: true, token, user: { id: user.id, email: user.email, orgId: user.orgId, role: user.role, developer: isDeveloper(user) } })
+  res.json({ ok: true, token, user: publicUser(user) })
 })
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
   const user = getUser(req.auth.id)
   if (!user) return res.status(401).json({ ok: false })
-  res.json({ id: user.id, email: user.email, orgId: user.orgId, role: user.role, developer: isDeveloper(user) })
+  res.json(publicUser(user))
 })
 
 app.post('/api/auth/change-password', requireAuth, (req, res) => {
@@ -221,18 +226,53 @@ setInterval(pruneAuditSafe, 24 * 3600_000).unref()
 /* ---------- team management (admin only, scoped to the admin's own org) ---------- */
 
 app.get('/api/auth/users', requireAuth, requireAdmin, (req, res) => {
-  res.json(listUsersByOrg(req.auth.orgId).map((u) => ({ id: u.id, email: u.email, role: u.role, createdAt: u.createdAt })))
+  res.json(listUsersByOrg(req.auth.orgId).map((u) => ({ id: u.id, email: u.email, role: roleLevel(u.role), createdAt: u.createdAt })))
 })
 
+// Логин: буквы (любой алфавит), цифры и . _ - @ +, без пробелов — 2…64 символа (старые логины-почты тоже подходят)
+const LOGIN_RE = /^[\p{L}\p{N}._@+-]{2,64}$/u
+const validRole = (r) => ROLE_LEVELS.includes(Number(r))
+const orgHasOtherTop = (orgId, exceptId) => listUsersByOrg(orgId).some((u) => u.id !== exceptId && roleLevel(u.role) >= 6)
+
 app.post('/api/auth/users', requireAuth, requireAdmin, (req, res) => {
-  const { email, password, role } = req.body || {}
-  if (!email || !password || password.length < 6) {
-    return res.status(400).json({ ok: false, message: 'Нужны почта и пароль (не короче 6 символов)' })
-  }
-  if (findUserByEmail(email)) return res.status(409).json({ ok: false, message: 'Пользователь с такой почтой уже есть' })
-  const user = createUser({ email, passwordHash: hashPassword(password), orgId: req.auth.orgId, role: role === 'admin' ? 'admin' : 'employee' })
-  audit(req, CAT.TEAM, 'Добавил пользователя', `${user.email} (${user.role === 'admin' ? 'админ' : 'сотрудник'})`)
+  const { login, email, password, role } = req.body || {}
+  const name = String((typeof login === 'string' ? login : email) || '').trim()
+  if (!LOGIN_RE.test(name)) return res.status(400).json({ ok: false, message: 'Логин — 2–64 символа: буквы, цифры, точка, дефис или подчёркивание, без пробелов' })
+  if (!password || password.length < 6) return res.status(400).json({ ok: false, message: 'Пароль — не короче 6 символов' })
+  if (!validRole(role)) return res.status(400).json({ ok: false, message: 'Выберите роль: 6, 5, 4 или 2' })
+  // логины уникальны на весь сервер (вход без выбора организации) — не говорим, где он занят
+  if (findUserByEmail(name)) return res.status(409).json({ ok: false, message: 'Этот логин занят — выберите другой' })
+  const user = createUser({ email: name, passwordHash: hashPassword(password), orgId: req.auth.orgId, role: Number(role) })
+  audit(req, CAT.TEAM, 'Добавил пользователя', `${user.email} (роль ${user.role})`)
   res.json({ id: user.id, email: user.email, role: user.role, createdAt: user.createdAt })
+})
+
+// Сменить роль и/или задать новый пароль пользователю своей организации (роль 6)
+app.patch('/api/auth/users/:id', requireAuth, requireAdmin, (req, res) => {
+  const target = getUser(req.params.id)
+  if (!target || target.orgId !== req.auth.orgId) return res.status(404).json({ ok: false, message: 'Пользователь не найден' })
+  const { role, password } = req.body || {}
+  // себе — нельзя: свой пароль меняют с вводом текущего («Сменить свой пароль»), свою роль — другой пользователь с ролью 6
+  if (target.id === req.auth.id) return res.status(400).json({ ok: false, message: 'Свою роль и пароль здесь менять нельзя' })
+  if (role !== undefined) {
+    if (!validRole(role)) return res.status(400).json({ ok: false, message: 'Выберите роль: 6, 5, 4 или 2' })
+    // не оставляем организацию без роли 6 — иначе управлять командой станет некому
+    if (Number(role) < 6 && roleLevel(target.role) >= 6 && !orgHasOtherTop(req.auth.orgId, target.id)) {
+      return res.status(400).json({ ok: false, message: 'Должен остаться хотя бы один пользователь с ролью 6' })
+    }
+  }
+  if (password !== undefined && (typeof password !== 'string' || password.length < 6)) {
+    return res.status(400).json({ ok: false, message: 'Пароль — не короче 6 символов' })
+  }
+  if (role !== undefined && roleLevel(target.role) !== Number(role)) {
+    updateUserRole(target.id, req.auth.orgId, Number(role))
+    audit(req, CAT.TEAM, 'Сменил роль', `${target.email}: ${roleLevel(target.role)} → ${Number(role)}`)
+  }
+  if (password !== undefined) {
+    updateUserPassword(target.id, hashPassword(password), { logout: true }) // старые входы этого пользователя перестают работать
+    audit(req, CAT.TEAM, 'Задал новый пароль', target.email)
+  }
+  res.json({ ok: true })
 })
 
 app.delete('/api/auth/users/:id', requireAuth, requireAdmin, (req, res) => {
@@ -324,10 +364,10 @@ app.post('/api/manual-links', requireAuth, requireAdmin, (req, res) => {
   res.json({ ok: true, manualLinks: req.body?.enabled === true })
 })
 
-// «Обновить» (закупки из iiko) доступно любому вошедшему пользователю; занято — отвечаем busy, клиент дождётся и повторит
-// не чаще раза в минуту для не-админов (чужие кнопки нельзя нажимать в цикле: каждый запуск — тяжёлая загрузка из iiko)
+// «Обновить iiko» (закупки) — ролям 4, 5, 6 (у роли 2 «Проверки цен» нет); занято — отвечаем busy, клиент дождётся и повторит
+// не чаще раза в минуту для ролей ниже 6 (чужие кнопки нельзя нажимать в цикле: каждый запуск — тяжёлая загрузка из iiko)
 const lastManualSync = {}
-app.post('/api/sync', requireAuth, (req, res) => {
+app.post('/api/sync', requireAuth, requireLevel(4), (req, res) => {
   const period = req.body?.period
   if (period !== undefined && !isValidPeriod(period)) {
     return res.status(400).json({ ok: false, message: 'period должен быть в формате YYYY-MM или ГГГГ-ММ-ДД..ГГГГ-ММ-ДД' })
@@ -336,7 +376,7 @@ app.post('/api/sync', requireAuth, (req, res) => {
   if (city !== undefined && city !== 'Алматы' && city !== 'Астана') return res.status(400).json({ ok: false, message: 'city: Алматы или Астана' })
   const orgId = req.auth.orgId
   if (syncing[orgId]) return res.status(409).json({ ok: false, busy: true, message: 'Обновление уже выполняется' })
-  if (req.auth?.role !== 'admin' && Date.now() - (lastManualSync[orgId] ?? 0) < 60_000) return res.status(429).json({ ok: false, message: 'Данные только что обновляли — подождите минуту и нажмите снова' })
+  if (!(req.auth?.level >= 6) && Date.now() - (lastManualSync[orgId] ?? 0) < 60_000) return res.status(429).json({ ok: false, message: 'Данные только что обновляли — подождите минуту и нажмите снова' })
   lastManualSync[orgId] = Date.now()
   audit(req, CAT.DATA, 'Загрузил закупки из iiko', [period ? `период ${periodLabelFor(period)}` : 'текущий месяц', city ? `город ${city}` : ''].filter(Boolean).join(', '))
   // Не ждём runSync здесь — у реального iikoServer запрос за полный месяц
@@ -812,8 +852,8 @@ function startMatrixJob(req, res) {
   })
 }
 // «Обновить матрицу» (Google-таблица → общая матрица: строки и цены) и ФИКСАЦИЯ матрицы за период (period/tab) —
-// любому вошедшему пользователю (решение заказчика 29.11.2026: сотрудники тоже обновляют и фиксируют матрицу).
-app.post('/api/matrix/sync', requireAuth, (req, res, next) => {
+// ролям 5 и 6 (роли по цифрам, 02.12.2026; у роли 4 и 2 «Сохранения матрицы» нет).
+app.post('/api/matrix/sync', requireAuth, requireLevel(5), (req, res, next) => {
   next()
 }, startMatrixJob)
 
@@ -832,15 +872,15 @@ app.get('/api/matching', requireAuth, (req, res) => {
   res.json(matching ? { ...matching, snapshotPeriod, snapshotLabel: snapshotPeriod ? periodLabelFor(snapshotPeriod) : null, tabSnapshots, fixedCities } : null)
 })
 
-app.delete('/api/matrix/snapshots', requireAuth, (req, res) => {
+app.delete('/api/matrix/snapshots', requireAuth, requireLevel(5), (req, res) => {
   const period = String(req.query.period ?? '')
   if (!MATRIX_SNAPSHOTS || !isValidPeriod(period)) return res.status(400).json({ ok: false, message: 'Некорректный период' })
   const tab = typeof req.query.tab === 'string' && req.query.tab ? req.query.tab : null
   // снять ФИКСАЦИЮ матрицы может любой пользователь (как и зафиксировать); старые сохранённые цены (авто-копии прошлых месяцев,
   // цены за отрезки — без отметки фиксации) удаляет только админ: восстановить их потом нечем
-  if (req.auth.role !== 'admin') {
+  if (!(req.auth.level >= 6)) {
     const fixed = tab ? getMatrixTabSnapshot(req.auth.orgId, tab, period)?.fixed === true : (getMatrixSnapshot(req.auth.orgId, period)?.fixedTargets?.length ?? 0) > 0
-    if (!fixed) return res.status(403).json({ ok: false, message: 'Удалять ранее сохранённые цены может только администратор' })
+    if (!fixed) return res.status(403).json({ ok: false, message: 'Удалять ранее сохранённые цены может только роль 6' })
   }
   const okDel = tab ? deleteMatrixTabSnapshot(req.auth.orgId, tab, period) : deleteMatrixSnapshot(req.auth.orgId, period)
   if (okDel) audit(req, CAT.PRICES, 'Удалил сохранённую матрицу', `за ${periodLabelFor(period)}${tab ? `, вкладка ${tab}` : ''}`)
@@ -1069,7 +1109,7 @@ const EDIT_OPS = {
   reset: (orgId) => editsDb.resetEdits(orgId),
 }
 
-app.post('/api/edits/op', requireAuth, (req, res) => {
+app.post('/api/edits/op', requireAuth, requireLevel(5), (req, res) => {
   const { type, ...payload } = req.body || {}
   // EDIT_OPS — обычный объектный литерал, поэтому 'constructor'/'toString'/
   // 'hasOwnProperty' и т.п. без этой проверки резолвились бы в методы
@@ -1079,12 +1119,10 @@ app.post('/api/edits/op', requireAuth, (req, res) => {
   if (!apply) return res.status(400).json({ ok: false, message: `Неизвестная операция: ${type}` })
   // 'reset' стирает ВСЕ правки организации сразу (не одну строку, как
   // остальные операции здесь) — та же чувствительность, что у
-  // /api/org-data/reset, который уже requireAdmin. Остальной эндпоинт
-  // специально доступен обычным сотрудникам (переименовать товар, оставить
-  // комментарий — это не админская задача), поэтому requireAdmin нельзя
-  // навесить на весь роут, только на этот конкретный тип операции.
-  if (type === 'reset' && req.auth.role !== 'admin') {
-    return res.status(403).json({ ok: false, message: 'Только для администратора' })
+  // /api/org-data/reset, который уже requireAdmin. Остальные правки (привязки, покраска, заметки) — ролям 5 и 6
+  // (requireLevel(5) на роуте); роль 4 только смотрит, роль 2 «Проверки цен» и «Справочников» не видит.
+  if (type === 'reset' && !(req.auth.level >= 6)) {
+    return res.status(403).json({ ok: false, message: 'Только для роли 6' })
   }
   try {
     apply(req.auth.orgId, payload)

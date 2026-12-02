@@ -4,7 +4,33 @@ import { DEFAULT_RESTAURANT_SCOPE, setRestaurantScope } from './data'
 
 const TOKEN_KEY = 'pricecheck-token'
 
-export interface AuthUser { id: string; email: string; orgId: string; role: 'admin' | 'employee'; developer?: boolean }
+/** email — это ЛОГИН (историческое имя поля); role — цифра 6/5/4/2 (см. server/src/roles.js) */
+export interface AuthUser { id: string; email: string; orgId: string; role: number; developer?: boolean }
+
+/**
+ * Что разрешено роли (решение заказчика 2 декабря 2026). 6 — всё; 5 — без «Команды»; 4 — без «Сохранения матрицы» и «Команды»,
+ * «Проверка цен» и «Справочники» только смотреть (+ «Обновить iiko»); 2 — только «Анализ потерь» и «Динамика цен».
+ * Старые 'admin'/'employee' (если сервер ещё старый) = 6/5. Сервер проверяет то же самое сам.
+ */
+export const levelOf = (u: { role?: unknown } | null | undefined): number => {
+  const r = u?.role
+  if (r === 'admin') return 6
+  if (r === 'employee') return 5
+  const n = Number(r)
+  return [6, 5, 4, 2].includes(n) ? n : 2
+}
+export const can = {
+  team: (l: number) => l >= 6,          // «Команда», журнал, разделы разработчика
+  matrix: (l: number) => l >= 5,        // «Сохранение матрицы»
+  edit: (l: number) => l >= 5,          // покраска, заметки, выбор варианта, правки Справочников
+  priceCheck: (l: number) => l >= 4,    // «Проверка цен», «Справочники» (просмотр), «Обновить iiko»
+}
+export const ROLE_INFO: { level: number; title: string; hint: string }[] = [
+  { level: 6, title: 'Роль 6', hint: 'Все вкладки' },
+  { level: 5, title: 'Роль 5', hint: 'Всё, кроме «Команды»' },
+  { level: 4, title: 'Роль 4', hint: 'Без «Сохранения матрицы» и «Команды»; «Проверка цен» и «Справочники» — только смотреть' },
+  { level: 2, title: 'Роль 2', hint: 'Только «Анализ потерь» и «Динамика цен»' },
+]
 
 export const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) } catch { return null } }
 export const authHeaders = (): Record<string, string> => {
@@ -61,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const r = await fetch('/api/auth/login', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ login: email, password }),
       })
       const data = await r.json()
       if (!r.ok || !data.ok) return { ok: false, message: data.message || 'Не удалось войти' }

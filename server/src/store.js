@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, readdirSync, unlinkSync, cpSync, statSync } from 'node:fs'
+import { roleLevel } from './roles.js'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID, createHash } from 'node:crypto'
@@ -56,16 +57,37 @@ export function createOrg(name) {
   return org
 }
 
-export const listUsers = () => read(ACCOUNTS_PATHS.users, [])
-const saveUsers = (users) => write(ACCOUNTS_PATHS.users, users)
+// users.json читается на КАЖДОМ запросе (роль берётся из актуальной записи) — держим разобранную копию, пока файл не менялся;
+// если файл вдруг не разбирается (правка руками, восстановление), остаётся последняя целая копия, а не «никого нет» (иначе выкинуло бы всех)
+let usersCache = null // { mtime, list }
+export const listUsers = () => {
+  const p = ACCOUNTS_PATHS.users
+  let mtime = -1
+  try { mtime = statSync(p).mtimeMs } catch { usersCache = null; return [] }
+  if (usersCache && usersCache.mtime === mtime) return structuredClone(usersCache.list)
+  let list
+  try { list = JSON.parse(readFileSync(p, 'utf8')) } catch (e) {
+    console.error(`[store] не удалось разобрать ${p}:`, e.message)
+    return usersCache ? structuredClone(usersCache.list) : []
+  }
+  if (!Array.isArray(list)) list = []
+  usersCache = { mtime, list }
+  return structuredClone(list)
+}
+const saveUsers = (users) => { write(ACCOUNTS_PATHS.users, users); usersCache = null }
 export const listUsersByOrg = (orgId) => listUsers().filter((u) => u.orgId === orgId)
 export const findUserByEmail = (email) => listUsers().find((u) => norm(u.email) === norm(email)) || null
 export const getUser = (id) => listUsers().find((u) => u.id === id) || null
 
+/**
+ * Пользователь входит по ЛОГИНУ (с 2 декабря 2026: «Evgeniy», а не почта). Поле в users.json по-прежнему называется `email` — в нём
+ * логин как его ввели (регистр сохраняется для подписи, сравнение — без регистра, `norm`); старые учётки с почтой входят по почте.
+ * Роль — цифра 6/5/4/2 (`roles.js`); старые 'admin'/'employee' понимаются как 6/5.
+ */
 export function createUser({ email, passwordHash, orgId, role }) {
   const users = listUsers()
-  if (findUserByEmail(email)) throw new Error('Пользователь с такой почтой уже есть')
-  const user = { id: randomUUID(), email: norm(email), passwordHash, orgId, role: role === 'admin' ? 'admin' : 'employee', createdAt: new Date().toISOString() }
+  if (findUserByEmail(email)) throw new Error('Пользователь с таким логином уже есть')
+  const user = { id: randomUUID(), email: String(email || '').trim(), passwordHash, orgId, role: roleLevel(role), createdAt: new Date().toISOString() }
   users.push(user)
   saveUsers(users)
   return user
@@ -90,19 +112,30 @@ export function restoreUsersFromBackup(orgId, srcOrgId, srcUsers) {
   for (const u of srcUsers) {
     if (!u || u.orgId !== srcOrgId || typeof u.email !== 'string' || typeof u.passwordHash !== 'string' || !u.passwordHash) continue
     if (users.some((x) => x.id === u.id || norm(x.email) === norm(u.email))) continue
-    users.push({ id: typeof u.id === 'string' && u.id ? u.id : randomUUID(), email: norm(u.email), passwordHash: u.passwordHash, orgId, role: u.role === 'admin' ? 'admin' : 'employee', createdAt: u.createdAt || new Date().toISOString() })
+    users.push({ id: typeof u.id === 'string' && u.id ? u.id : randomUUID(), email: String(u.email).trim(), passwordHash: u.passwordHash, orgId, role: roleLevel(u.role), createdAt: u.createdAt || new Date().toISOString() })
     added++
   }
   if (added) saveUsers(users)
   return added
 }
 
+/** Меняет роль пользователя своей организации. */
+export function updateUserRole(id, orgId, role) {
+  const users = listUsers()
+  const user = users.find((u) => u.id === id && u.orgId === orgId)
+  if (!user) return false
+  user.role = roleLevel(role)
+  saveUsers(users)
+  return true
+}
+
 /** Updates a user's password hash in place — keeps the same id, so existing session tokens stay valid. */
-export function updateUserPassword(id, passwordHash) {
+export function updateUserPassword(id, passwordHash, { logout = false } = {}) {
   const users = listUsers()
   const user = users.find((u) => u.id === id)
   if (!user) return false
   user.passwordHash = passwordHash
+  if (logout) user.tokenVersion = (Number(user.tokenVersion) || 0) + 1 // пароль задал другой (роль 6) — прежние входы недействительны
   saveUsers(users)
   return true
 }

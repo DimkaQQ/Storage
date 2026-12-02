@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, anySupplierAlias, supplierAliasFor, isExcludedPair } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
-import { useAuth } from '../lib/auth'
+import { useAuth, levelOf, can } from '../lib/auth'
 import { fetchPeriods, fetchDataset } from '../lib/api'
 import { rankSimilar } from '../lib/fuzzy'
 import { Section, InfoTip, Checkbox } from '../components/ui'
@@ -539,6 +539,8 @@ export default function DataEditor() {
   const [switching, setSwitching] = useState(false)
   const statusLoaded = status != null
   const authUser = useAuth().user
+  // роль 4: «Справочники» только смотреть — поля и кнопки правок в таблицах выключены (fieldset disabled), сервер тоже не примет правку
+  const readOnly = !can.edit(levelOf(authUser))
   // Однократная «заморозка» связей (версия 2): проходим ВСЕ периоды с сервера в прежнем автоматическом режиме и
   // записываем в программу то, что раньше находилось само — товары (по тексту: «По матрице» и «Заказ не по матрице»)
   // и поставщиков (по алиасам таблицы/похожему названию). Потом включаем флаг. Дальше автоматики нет.
@@ -599,7 +601,7 @@ export default function DataEditor() {
   // и включаем флаг. Дальше кнопок нет, всё вручную.
   const autoTried = useRef(false)
   useEffect(() => {
-    if (autoTried.current || !statusLoaded || authUser?.role !== 'admin' || (status?.manualFreeze ?? 0) >= 3 || switching) return
+    if (autoTried.current || !statusLoaded || levelOf(authUser) < 6 || (status?.manualFreeze ?? 0) >= 3 || switching) return
     autoTried.current = true
     goManual().catch((e) => console.warn('Заморозка связей не удалась', e))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -800,7 +802,8 @@ export default function DataEditor() {
               <InfoTip text="Здесь сверяем названия компаний, товаров и точек: как они приходят из iiko — и как записаны в матрице план-цен." />
             </div>
             <p className="mt-0.5 max-w-2xl text-xs text-fg-500">
-              Здесь связываются названия из iiko с матрицей: компании, товары и точки. Изменения видите только вы, пока не нажмёте «Сохранить» внизу страницы.
+              {readOnly ? 'Здесь видно, как названия из iiko связаны с матрицей: компании, товары и точки. У вашей роли — только просмотр.'
+                : 'Здесь связываются названия из iiko с матрицей: компании, товары и точки. Изменения видите только вы, пока не нажмёте «Сохранить» внизу страницы.'}
             </p>
           </div>
         </div>
@@ -811,7 +814,9 @@ export default function DataEditor() {
           {!!realMatching.tabsByTarget && !realMatching.tabTitles && (
             <span className="chip border-warn/40 bg-warn/10 text-warn" title="Нажмите «Обновить матрицу» в «Сохранении матрицы», чтобы названия вкладок стали как в таблице">Названия вкладок устарели</span>
           )}
-          {catalogDirty || savingCatalog ? (
+          {readOnly ? (
+            <span className="chip border-ink-600 bg-ink-800/70 text-fg-300" title="У вашей роли «Справочники» только для просмотра: привязки делает роль 5 или 6">Только просмотр</span>
+          ) : catalogDirty || savingCatalog ? (
             <button onClick={() => setReviewOpen(true)} className="chip border-warn/40 bg-warn/10 text-warn hover:bg-warn/20" title="Показать, что изменено и не сохранено">
               <span className="h-1.5 w-1.5 rounded-full bg-warn" /> Не сохранено: {fmt(catalogChanges.length)} · посмотреть
             </button>
@@ -940,6 +945,7 @@ export default function DataEditor() {
             </button>
             {unmatchedOpen && (
             <div className="max-h-[50vh] overflow-auto">
+              <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
               <table className="w-full table-fixed">
                 <thead className="sticky top-0 z-10 bg-ink-850">
                   <tr>
@@ -1021,6 +1027,7 @@ export default function DataEditor() {
                   })}
                 </tbody>
               </table>
+              </fieldset>
             </div>
             )}
           </div>
@@ -1064,6 +1071,7 @@ export default function DataEditor() {
             весь экран, поэтому внешняя страница обычно вообще не скроллится
             сама, и ощущения "двух скроллов" не возникает. */}
         <div className="max-h-[70vh] overflow-auto rounded-xl border border-ink-700/50">
+          <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
           <table className="w-full table-fixed">
             <thead className="sticky top-0 z-10 bg-ink-850">
               {tab === 'suppliers' ? (
@@ -1105,13 +1113,15 @@ export default function DataEditor() {
                           <span className="flex min-w-0 items-center gap-2">
                             <IStore width={14} height={14} className="shrink-0 text-fg-600" /><HoverName text={s.name} lines={2} />
                             {editorRestaurant && (
-                              <button
-                                onClick={() => { setTab('products'); setQ(supplierAliasFor(matching, matchRestaurant(edits, editorRestaurant), s.name) ?? s.name); setLimit(60); setUnmatchedOpen(true) }}
+                              // ссылка, а не <button>: это только переход, он должен работать и в «только просмотр» (fieldset disabled гасит кнопки)
+                              <a
+                                href="#" role="button"
+                                onClick={(e) => { e.preventDefault(); setTab('products'); setQ(supplierAliasFor(matching, matchRestaurant(edits, editorRestaurant), s.name) ?? s.name); setLimit(60); setUnmatchedOpen(true) }}
                                 title={`Товары и «нет в матрице» этой компании в «${editorRestaurant}»`}
                                 className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-brand-300 hover:bg-brand-500/10"
                               >
                                 Товары →
-                              </button>
+                              </a>
                             )}
                           </span>
                         </td>
@@ -1270,6 +1280,7 @@ export default function DataEditor() {
                   ))}
             </tbody>
           </table>
+          </fieldset>
           {shown.length === 0 && (
             <div className="py-12 text-center text-sm text-fg-500">
               {q ? <>Ничего не найдено по «{q}». <button onClick={() => setQ('')} className="text-brand-300 hover:text-brand-200">Сбросить поиск</button></>

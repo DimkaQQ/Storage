@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { summarize } from './lib/data'
 import { useEdits } from './lib/edits'
-import { useAuth } from './lib/auth'
+import { useAuth, levelOf } from './lib/auth'
 import { IGauge, IScale, ISpark, IChart, IDatabase, ISync, IUser, ILogout, ILayers, IPin } from './components/icons'
 import ScopePicker from './components/ScopePicker'
 import ThemePicker from './components/ThemePicker'
@@ -21,13 +21,14 @@ declare const __BUILD_TIME__: string
 
 type PageId = 'dashboard' | 'pricecheck' | 'dynamics' | 'data' | 'iiko' | 'users'
 
-const NAV: { id: PageId; label: string; icon: (p: any) => JSX.Element; hint: string; adminOnly?: boolean }[] = [
-  { id: 'dashboard', label: 'Анализ потерь', icon: IGauge, hint: 'Ключевые показатели' },
-  { id: 'pricecheck', label: 'Проверка цен', icon: IScale, hint: 'План против факта' },
-  ...(DYNAMICS ? [{ id: 'dynamics' as const, label: 'Динамика цен', icon: IChart, hint: 'История цены по позициям' }] : []),
-  { id: 'data', label: 'Справочники', icon: IDatabase, hint: 'Компании, товары, точки' },
-  { id: 'iiko', label: 'Сохранение матрицы', icon: ISync, hint: 'Матрица и цены за месяц' },
-  { id: 'users', label: 'Команда', icon: IUser, hint: 'Пользователи вашей сети', adminOnly: true },
+// min — с какой роли видна вкладка (роли 6/5/4/2, `can` в lib/auth.tsx; сервер проверяет права сам)
+const NAV: { id: PageId; label: string; icon: (p: any) => JSX.Element; hint: string; min: number }[] = [
+  { id: 'dashboard', label: 'Анализ потерь', icon: IGauge, hint: 'Ключевые показатели', min: 2 },
+  { id: 'pricecheck', label: 'Проверка цен', icon: IScale, hint: 'План против факта', min: 4 },
+  ...(DYNAMICS ? [{ id: 'dynamics' as const, label: 'Динамика цен', icon: IChart, hint: 'История цены по позициям', min: 2 }] : []),
+  { id: 'data', label: 'Справочники', icon: IDatabase, hint: 'Компании, товары, точки', min: 4 },
+  { id: 'iiko', label: 'Сохранение матрицы', icon: ISync, hint: 'Матрица и цены за месяц', min: 5 },
+  { id: 'users', label: 'Команда', icon: IUser, hint: 'Пользователи вашей сети', min: 6 },
 ]
 
 export default function App() {
@@ -42,7 +43,9 @@ export default function App() {
   const [visited, setVisited] = useState<PageId[]>(['dashboard'])
   const mainRef = useRef<HTMLElement>(null)
   const scrollPositions = useRef<Map<PageId, number>>(new Map())
+  const { user, logout } = useAuth()
   const goTo = (p: PageId) => {
+    if (levelOf(user) < (NAV.find((n) => n.id === p)?.min ?? 6)) return // вкладка не положена этой роли
     if (mainRef.current) scrollPositions.current.set(page, mainRef.current.scrollTop)
     setPage(p)
     setVisited((v) => (v.includes(p) ? v : [...v, p]))
@@ -70,8 +73,8 @@ export default function App() {
   // Справочники — база названий и привязок: месяц там ни при чём. Пока открыта эта страница, весь набор данных — закупки ВСЕХ загруженных
   // месяцев и обоих городов; уходим со страницы — возвращается открытый месяц. (Страницы остаются смонтированными, поэтому следим за page.)
   useEffect(() => { setAllPeriods(page === 'data') }, [page, setAllPeriods])
-  const { user, logout } = useAuth()
-  const nav = NAV.filter((n) => !n.adminOnly || user?.role === 'admin')
+  const level = levelOf(user)
+  const nav = NAV.filter((n) => level >= n.min)
 
   const categories = useMemo(() => [...new Set(allRows.map((r) => r.category))].sort(), [allRows])
 
@@ -254,7 +257,7 @@ export default function App() {
             {visited.map((id) => (
               <div key={id} style={{ display: page === id ? 'block' : 'none' }} className={page === id ? 'animate-fade-in' : undefined}>
                 <Suspense fallback={<PageLoading />}>
-                  {id === 'dashboard' && <Dashboard rows={dashboardRows} onNav={(p) => goTo(p as PageId)} />}
+                  {id === 'dashboard' && <Dashboard rows={dashboardRows} onNav={level >= 4 ? (p) => goTo(p as PageId) : undefined} />}
                   {id === 'pricecheck' && <PriceCheck rows={priceCheckRows} city={cityPricecheck} noData={allRows.length === 0} headerSlot={page === 'pricecheck' ? pcHeaderSlot : null} />}
                   {DYNAMICS && id === 'dynamics' && <PriceDynamics active={page === 'dynamics'} />}
                   {id === 'data' && <DataEditor />}

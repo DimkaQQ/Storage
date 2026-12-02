@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { norm, matchRestaurant } from '../lib/data'
-import { useAuth } from '../lib/auth'
+import { useAuth, levelOf } from '../lib/auth'
 import { useEdits } from '../lib/edits'
 import { MATRIX_SNAPSHOTS } from '../lib/features'
 import { fetchSettings, saveSettings, testConnection, fetchMatrixSnapshots, deleteMatrixSnapshot, testMatrixConnection, syncMatrix, fetchFullExport, restoreAllFromBackup, wipeAllKeepConnection, IikoSettings as Settings, SnapshotMeta, TabSnapshotMeta } from '../lib/api'
@@ -29,7 +29,7 @@ export default function IikoSettings() {
   // «Для разработчика» — без пароля: кнопка просто показывает администратору скрытые разделы (запоминается в браузере)
   const [devMode, setDevMode] = useState(() => { try { return localStorage.getItem('pricecheck-dev-ui') === '1' } catch { return false } })
   const toggleDev = (on: boolean) => { setDevMode(on); try { localStorage.setItem('pricecheck-dev-ui', on ? '1' : '0') } catch { /* без хранилища — до перезагрузки */ } }
-  const isDev = user?.role === 'admin' && devMode
+  const isDev = levelOf(user) >= 6 && devMode
   // Разделы страницы (слева меню, справа один раздел) — запоминаем выбранный
   const ALL_SECTIONS = [
     { id: 'matrix', label: 'Сохранение матрицы' },
@@ -163,7 +163,7 @@ export default function IikoSettings() {
   const [astanaSyncResult, setAstanaSyncResult] = useState<SyncRes | null>(null)
 
   // настройки (доступы) — только админу; сотрудник видит фиксацию и обновление матрицы без них
-  useEffect(() => { if (user?.role === 'admin') fetchSettings().then((s) => s && setForm(s)) }, [user?.role])
+  useEffect(() => { if (levelOf(user) >= 6) fetchSettings().then((s) => s && setForm(s)) }, [user?.role])
 
   // Любое поле формы может относиться к iiko ИЛИ к матрице — чистим все «зелёные» результаты сразу.
   const set = (patch: Partial<Settings>) => {
@@ -302,7 +302,7 @@ export default function IikoSettings() {
         ))}
       </nav>}
       <div className="min-w-0 flex-1 space-y-5">
-      {!isDev && user?.role === 'admin' && (
+      {!isDev && levelOf(user) >= 6 && (
         <div className="flex justify-end">
           <button onClick={() => toggleDev(true)} title="Доступы, точки сети, автообновление, резервные копии"
             className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] text-fg-500 hover:bg-ink-800/60 hover:text-fg-200">
@@ -476,7 +476,7 @@ export default function IikoSettings() {
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {legacy.map((x) => (
                         <span key={`${x.tab ?? ''}:${x.period}`} className="chip border-ink-700 bg-ink-900/60 text-fg-400">{x.tab ? `${x.tab} — ` : ''}{x.periodLabel}
-                          {user?.role === 'admin' && <button title="Удалить эти цены (только администратор)" className="ml-1 text-fg-500 hover:text-bad"
+                          {levelOf(user) >= 6 && <button title="Удалить эти цены (только роль 6)" className="ml-1 text-fg-500 hover:text-bad"
                             onClick={() => { if (window.confirm(`Удалить сохранённые цены «${x.tab ? x.tab + ' — ' : ''}${x.periodLabel}»? Этот период станет брать цены общей матрицы программы.`)) void drop(x.period, x.tab) }}>×</button>}
                         </span>
                       ))}

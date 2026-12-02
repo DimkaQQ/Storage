@@ -21,7 +21,7 @@ interface WrongSupplierItem {
   star: number | null  // отличить одинаковый товар+поставщик, пришедший разной фасовкой (см. perRest ниже) — "Фасоль 400гр банка" и "Фасоль 250гр банка" у одного и того же поставщика выглядели бы как задвоенная строка без этого
 }
 
-export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav: (p: string) => void }) {
+export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: string) => void }) {
   const { venueLabel } = useEdits()
   const s = useMemo(() => summarize(rows), [rows])
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -287,7 +287,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav: (p: str
       </Section>
 
       <div className="text-center">
-        <button onClick={() => onNav('pricecheck')} className="btn text-brand-300 hover:text-brand-200">Все позиции →</button>
+        {onNav && <button onClick={() => onNav('pricecheck')} className="btn text-brand-300 hover:text-brand-200">Все позиции →</button>}
       </div>
     </div>
   )

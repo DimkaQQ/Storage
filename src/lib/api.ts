@@ -353,17 +353,27 @@ export async function triggerSync(period?: string, city?: string): Promise<{ ok:
   } catch (e) { return { ok: false, message: backendErr(e) } }
 }
 
-export interface TeamUser { id: string; email: string; role: 'admin' | 'employee'; createdAt: string }
+/** email — логин пользователя; role — цифра 6/5/4/2 */
+export interface TeamUser { id: string; email: string; role: number; createdAt: string }
 
 export async function fetchUsers(): Promise<TeamUser[] | null> {
   return get<TeamUser[]>('/api/auth/users')
 }
 
-export async function addUser(email: string, password: string, role: 'admin' | 'employee'): Promise<{ ok: boolean; message?: string; user?: TeamUser }> {
+export async function addUser(login: string, password: string, role: number): Promise<{ ok: boolean; message?: string; user?: TeamUser }> {
   try {
-    const r = await fetch('/api/auth/users', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ email, password, role }) })
+    const r = await fetch('/api/auth/users', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ login, password, role }) })
     const data = await r.json()
     return r.ok ? { ok: true, user: data } : { ok: false, message: data.message }
+  } catch { return { ok: false, message: 'Сервер недоступен' } }
+}
+
+/** Сменить роль и/или задать новый пароль пользователю (только роль 6). */
+export async function updateUser(id: string, patch: { role?: number; password?: string }): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const r = await fetch(`/api/auth/users/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(patch) })
+    const data = await r.json()
+    return r.ok && data.ok ? { ok: true } : { ok: false, message: data.message || 'Не получилось' }
   } catch { return { ok: false, message: 'Сервер недоступен' } }
 }
 

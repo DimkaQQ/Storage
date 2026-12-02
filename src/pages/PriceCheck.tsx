@@ -1,4 +1,5 @@
 import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { useAuth, levelOf, can } from '../lib/auth'
 import { createPortal } from 'react-dom'
 import { Row, ROW_COLORS, Status, STATUS_META, AmbiguousVariant, money, signedMoney, pct, fmt, summarize, norm, capitalize } from '../lib/data'
 import { useEdits } from '../lib/edits'
@@ -66,6 +67,8 @@ const packLabel = (r: { pack?: string }) => String(r.pack ?? '').trim()
 
 export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: Row[]; city?: string | null; noData?: boolean; headerSlot?: HTMLElement | null }) {
   const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey } = useEdits()
+  // роль 4: только смотреть — покраска строк, заметки и выбор варианта недоступны (их ставят роли 5 и 6), фильтры и «Обновить iiko» — можно
+  const canEdit = can.edit(levelOf(useAuth().user))
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
   const updBusy = useRef(false)
   // Ширина колонок таблицы: пока не трогали — как раньше (проценты от ширины); потянули за край заголовка — колонки в пикселях,
@@ -620,7 +623,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                         <span className="flex items-center gap-1">
                           <HoverName text={r.productLabel ?? r.product} className="min-w-0 flex-1" />
                           {starByRowKey.has(r.rowKey) && <FasovkaStar n={starByRowKey.get(r.rowKey)!} pack={r.pack} />}
-                          {r.ambiguousOptions && r.ambiguousOptions.length > 0 && (
+                          {canEdit && r.ambiguousOptions && r.ambiguousOptions.length > 0 && (
                             <AmbiguousPicker options={r.ambiguousOptions} onPick={(v) => setAmbiguousChoice(r.rowKey, v)} />
                           )}
                         </span>
@@ -642,7 +645,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                         <span className="flex items-center gap-1">
                           <HoverName text={r.product} className="min-w-0 flex-1" />
                           {starByRowKey.has(r.rowKey) && <FasovkaStar n={starByRowKey.get(r.rowKey)!} pack={r.pack} />}
-                          {r.ambiguousOptions && r.ambiguousOptions.length > 0 && (
+                          {canEdit && r.ambiguousOptions && r.ambiguousOptions.length > 0 && (
                             <AmbiguousPicker options={r.ambiguousOptions} onPick={(v) => setAmbiguousChoice(r.rowKey, v)} />
                           )}
                         </span>
@@ -672,7 +675,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                     <span className="inline-flex items-center gap-1">
                       {r.note && <InfoTip text={r.note} align="left" />}
                       <NoteHoverTip text={r.userComment}>
-                        <button
+                        {canEdit ? <button
                           onClick={() => { setOpenNoteFor(openNoteFor === r.rowKey ? null : r.rowKey); setDraft(r.userComment ?? '') }}
                           className={`inline-flex items-center gap-1 rounded-md px-1 py-1 hover:bg-ink-750 ${r.userComment || r.rowColor ? 'text-brand-300' : 'text-fg-500'}`}
                           // Не дублируем текст заметки нативным title — его
@@ -684,10 +687,16 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                         >
                           {colorMeta && <span className={`h-2 w-2 rounded-full ${colorMeta.dot}`} />}
                           <IEdit width={13} height={13} />
-                        </button>
+                        </button> : (r.userComment || colorMeta) ? (
+                          // только просмотр: заметку видно при наведении, изменить нельзя
+                          <span className="inline-flex cursor-default items-center gap-1 px-1 py-1 text-fg-400">
+                            {colorMeta && <span className={`h-2 w-2 rounded-full ${colorMeta.dot}`} />}
+                            {r.userComment && <IEdit width={13} height={13} />}
+                          </span>
+                        ) : <span />}
                       </NoteHoverTip>
                     </span>
-                    {openNoteFor === r.rowKey && (
+                    {canEdit && openNoteFor === r.rowKey && (
                       <div className="absolute right-2 top-full z-20 mt-1 w-64 rounded-xl border border-ink-600 bg-ink-800 p-3 text-left shadow-card">
                         <div className="mb-2 flex items-center justify-between">
                           <span className="text-xs font-medium text-fg-300">Заметка к строке</span>

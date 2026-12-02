@@ -1,4 +1,5 @@
 import { getUser } from './store.js'
+import { roleLevel } from './roles.js'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -25,7 +26,7 @@ export const hashPassword = (password) => bcrypt.hashSync(password, 10)
 export const verifyPassword = (password, hash) => bcrypt.compareSync(password, hash)
 
 export function signToken(user) {
-  return jwt.sign({ sub: user.id, orgId: user.orgId, role: user.role, email: user.email }, SECRET, { expiresIn: EXPIRY })
+  return jwt.sign({ sub: user.id, orgId: user.orgId, role: user.role, email: user.email, tv: Number(user.tokenVersion) || 0 }, SECRET, { expiresIn: EXPIRY })
 }
 
 export function verifyToken(token) {
@@ -38,13 +39,23 @@ export function requireAuth(req, res, next) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : null
   const payload = token && verifyToken(token)
   if (!payload) return res.status(401).json({ ok: false, message: 'Не авторизовано' })
-  req.auth = { id: payload.sub, orgId: payload.orgId, role: payload.role, email: payload.email }
+  // Роль берём из актуальной записи пользователя, а не из токена: смена роли в «Команде» действует сразу, удалённый — выходит
+  const user = getUser(payload.sub)
+  if (!user || user.orgId !== payload.orgId || (Number(payload.tv) || 0) !== (Number(user.tokenVersion) || 0)) return res.status(401).json({ ok: false, message: 'Не авторизовано' })
+  const level = roleLevel(user.role)
+  req.auth = { id: user.id, orgId: user.orgId, role: level, level, email: user.email }
   next()
 }
 
-/** Express middleware: requires requireAuth to have run first, and role === 'admin'. */
-export function requireAdmin(req, res, next) {
-  if (req.auth?.role !== 'admin') return res.status(403).json({ ok: false, message: 'Только для администратора' })
+/** Express middleware (после requireAuth): роль не ниже n (см. roles.js). */
+export const requireLevel = (n) => (req, res, next) => {
+  if (!(req.auth?.level >= n)) return res.status(403).json({ ok: false, message: 'Недостаточно прав для этого действия' })
+  next()
+}
+
+/** Express middleware: только роль 6 («Команда», журнал, настройки). */
+export const requireAdmin = (req, res, next) => {
+  if (!(req.auth?.level >= 6)) return res.status(403).json({ ok: false, message: 'Только для роли 6' })
   next()
 }
 
@@ -53,7 +64,7 @@ export function requireAdmin(req, res, next) {
  * показывает скрытые разделы (доступы, точки сети, автообновление, резервные копии) администратору; сотрудникам они закрыты на сервере.
  */
 export function isDeveloper(user) {
-  return !!user && user.role === 'admin'
+  return !!user && roleLevel(user.role) >= 6
 }
 
 /** Express middleware (после requireAuth): только разработчик. Проверяется по актуальной записи пользователя, а не по токену входа. */

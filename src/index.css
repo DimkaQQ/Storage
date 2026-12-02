@@ -206,3 +206,7 @@
 .recharts-tooltip-wrapper {
   z-index: 30;
 }
+
+/* «Только просмотр» (роль 4 в Справочниках): кнопки и поля внутри выключенного fieldset — бледнее и без курсора-руки */
+fieldset:disabled button { opacity: .45; cursor: default; }
+fieldset:disabled :is(input, select, textarea) { cursor: default; }
