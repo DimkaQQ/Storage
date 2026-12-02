@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { fetchUsers, addUser, removeUser, updateUser, TeamUser } from '../lib/api'
 import { useAuth, ROLE_INFO } from '../lib/auth'
 import { Section } from '../components/ui'
+import Portal from '../components/Portal'
 import AuditLog from '../components/AuditLog'
-import { IPlus, ITrash, IUser } from '../components/icons'
+import { IPlus, ITrash, IUser, IClose } from '../components/icons'
 
 export default function UsersAdmin() {
   const { user: me, changePassword } = useAuth()
@@ -72,49 +73,63 @@ export default function UsersAdmin() {
           <button key={id} onClick={() => setView(id)} className={`h-9 rounded-md px-4 text-sm ${view === id ? 'bg-brand-500/20 font-medium text-fg-50' : 'text-fg-300 hover:bg-ink-800 hover:text-fg-50'}`}>{label}</button>
         ))}
       </div>
+      {addOpen && (
+        // Добавление пользователя — отдельное окно: логин, пароль, выбор роли с объяснением каждой
+        <Portal>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={() => { if (!busy) setAddOpen(false) }}>
+            <form className="animate-scale-in flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-850 shadow-card"
+              onMouseDown={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); void submitAdd() }}>
+              <div className="flex items-center justify-between gap-3 border-b border-ink-700/60 px-5 py-4">
+                <div className="text-sm font-semibold text-fg-50">Новый пользователь</div>
+                <button type="button" onClick={() => setAddOpen(false)} className="text-fg-500 hover:text-fg-200" title="Закрыть"><IClose width={16} height={16} /></button>
+              </div>
+              <div className="space-y-4 overflow-y-auto px-5 py-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs text-fg-400">Логин</label>
+                    <input value={email} onChange={(e) => setEmail(e.target.value)} autoFocus type="text" placeholder="Например, Evgeniy" autoCapitalize="none" spellCheck={false} autoComplete="off"
+                      className="h-10 w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100 placeholder:text-fg-600 focus:border-brand-500 focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-fg-400">Пароль</label>
+                    <input value={password} onChange={(e) => setPassword(e.target.value)} type="text" placeholder="от 6 символов" autoComplete="new-password"
+                      className="h-10 w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100 placeholder:text-fg-600 focus:border-brand-500 focus:outline-none" />
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-1.5 text-xs text-fg-400">Роль</div>
+                  <div className="space-y-2">
+                    {ROLE_INFO.map((r) => (
+                      <label key={r.level} className={`flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 transition-colors ${role === r.level ? 'border-brand-500/60 bg-brand-500/10' : 'border-ink-700 bg-ink-900/40 hover:border-ink-600'}`}>
+                        <input type="radio" name="role" checked={role === r.level} onChange={() => setRole(r.level)} className="mt-1 accent-[rgb(var(--brand-500))]" />
+                        <span>
+                          <span className="block text-sm font-semibold text-fg-100">{r.title}</span>
+                          <span className="block text-xs text-fg-500">{r.hint}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                {error && <p className="text-xs text-bad">{error}</p>}
+              </div>
+              <div className="flex justify-end gap-2 border-t border-ink-700/60 px-5 py-3">
+                <button type="button" onClick={() => setAddOpen(false)} className="btn h-10 px-4 text-sm text-fg-400 hover:text-fg-200">Отмена</button>
+                <button type="submit" disabled={busy} className="btn h-10 bg-brand-500 px-4 text-sm font-medium text-white hover:bg-brand-600 disabled:opacity-50">{busy ? 'Добавляю…' : 'Добавить'}</button>
+              </div>
+            </form>
+          </div>
+        </Portal>
+      )}
       {view === 'log' ? <AuditLog /> : (<>
       <Section
         title="Команда"
-        subtitle="Вход — по логину и паролю. Что видит человек, задаёт роль: чем больше цифра, тем больше можно."
+        subtitle="Все сотрудники видят одни и те же данные и правки — это одна и та же сеть."
         right={
-          <button onClick={() => setAddOpen((v) => !v)} className="btn border border-ink-600 bg-ink-800/70 px-3 py-2 text-xs text-fg-300 hover:bg-ink-750">
+          <button onClick={() => { setAddOpen(true); setError(null) }} className="btn border border-ink-600 bg-ink-800/70 px-3 py-2 text-xs text-fg-300 hover:bg-ink-750">
             <IPlus width={14} height={14} /> Добавить пользователя
           </button>
         }
       >
-        {addOpen && (
-          <div className="mb-4 flex flex-wrap items-end gap-2 rounded-xl border border-brand-500/30 bg-brand-500/[0.04] p-3">
-            <div className="min-w-[200px] flex-1">
-              <label className="mb-1 block text-[11px] text-fg-500">Логин</label>
-              <input value={email} onChange={(e) => setEmail(e.target.value)} autoFocus type="text" placeholder="Например, Evgeniy" autoCapitalize="none" spellCheck={false}
-                className="w-full rounded-md border border-ink-600 bg-ink-900/60 px-2 py-1.5 text-sm text-fg-100 focus:border-brand-500 focus:outline-none" />
-            </div>
-            <div className="min-w-[160px]">
-              <label className="mb-1 block text-[11px] text-fg-500">Пароль</label>
-              <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="от 6 символов"
-                className="w-full rounded-md border border-ink-600 bg-ink-900/60 px-2 py-1.5 text-sm text-fg-100 focus:border-brand-500 focus:outline-none" />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-fg-500">Роль</label>
-              <select value={role} onChange={(e) => setRole(Number(e.target.value))} title={ROLE_INFO.find((r) => r.level === role)?.hint}
-                className="rounded-md border border-ink-600 bg-ink-900/60 px-2 py-1.5 text-sm text-fg-100 focus:border-brand-500 focus:outline-none">
-                {ROLE_INFO.map((r) => <option key={r.level} value={r.level}>{r.title}</option>)}
-              </select>
-            </div>
-            <button onClick={submitAdd} disabled={busy} className="btn border border-brand-500/50 bg-brand-500/15 px-3 py-1.5 text-xs text-brand-200 hover:bg-brand-500/25 disabled:opacity-40">Добавить</button>
-            <button onClick={() => { setAddOpen(false); setError(null) }} className="btn px-3 py-1.5 text-xs text-fg-500 hover:text-fg-300">Отмена</button>
-            {error && <p className="w-full text-xs text-bad">{error}</p>}
-          </div>
-        )}
-
-        <div className="mb-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-          {ROLE_INFO.map((r) => (
-            <div key={r.level} className="rounded-xl border border-ink-700 bg-ink-900/40 px-3 py-2">
-              <div className="text-sm font-semibold text-fg-100">{r.title}</div>
-              <div className="text-xs text-fg-500">{r.hint}</div>
-            </div>
-          ))}
-        </div>
         <div className="overflow-x-auto rounded-xl border border-ink-700/50">
           <table className="w-full">
             <thead className="bg-ink-800/50">
