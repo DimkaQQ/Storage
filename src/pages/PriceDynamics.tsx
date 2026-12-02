@@ -7,11 +7,11 @@ import { Granularity, PeriodRows, Position, Series, addDays, bucketOf, buildPosi
 import MultiSelectFilter from '../components/MultiSelectFilter'
 import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint } from '../components/ui'
-import { ISearch, ISort, IChevron, ISync, ICheck, IClose } from '../components/icons'
+import { ISearch, ISort, IChevron, ISync, ICheck, IClose, IDownload } from '../components/icons'
 import { periodTitle } from '../components/PeriodPicker'
 import FilterDropdown from '../components/FilterDropdown'
 import PositionDrill from '../components/PositionDrill'
-import DynamicsPeriodPicker, { snapRange, changeGran } from '../components/DynamicsPeriodPicker'
+import DynamicsPeriodPicker, { snapRange, changeGran, rangeTitle } from '../components/DynamicsPeriodPicker'
 
 interface Loaded { period: string; data: any; matching: any }
 
@@ -240,6 +240,36 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const planSeries = selKey || series.length === 1 ? series[0] ?? null : null // план показываем у выбранной строки (или если позиция одна)
   useEffect(() => { setLimit(100) }, [trend, sort, q, supSel, scope, gran, loaded])
   const shownBuckets = allCols ? built.buckets : built.buckets.slice(-MAX_COLS)
+
+  // Excel: лист «Динамика» — то, что на экране (фильтры, сортировка), но со ВСЕМИ колонками периодов; лист «Поставки по дням» —
+  // каждая поставка этих позиций (дата, кол-во, сумма, цена, к прошлой поставке, к плану). Период и детализация — строкой над таблицей.
+  const exportExcel = async () => {
+    const XLSX = await import('xlsx')
+    const gl = GRAN.find((g) => g.id === gran)?.label.toLowerCase() ?? ''
+    const title = [`Динамика цен — ${rangeTitle(from, to, gran)} (${gl}). Цена — за единицу, средняя по объёму; «Переплата» = (цена − предыдущая) × последний объём`]
+    const r2 = (n: number | null | undefined) => (n == null || !isFinite(n) ? '' : Math.round(n * 100) / 100)
+    const pc = (n: number | null | undefined) => (n == null || !isFinite(n) ? '' : Math.round(n * 1000) / 10)
+    const head = ['Точка', 'Поставщик', 'Товар', 'Фасовка', ...built.buckets.map((b) => b.label), 'Изменение, %', 'Изменение, ₸', 'Переплата, ₸', 'План', 'К плану, %']
+    const lines = visible.map((p) => [venueLabel(p.restaurant), p.supplier, p.product, p.pack, ...built.buckets.map((b) => r2(p.cells.get(b.key)?.fact)),
+      pc(p.stepPct), r2(p.stepAbs), r2(p.impact), r2(p.plan), pc(p.devPct)])
+    const ws = XLSX.utils.aoa_to_sheet([title, head, ...lines])
+    ws['!cols'] = [{ wch: 22 }, { wch: 24 }, { wch: 30 }, { wch: 12 }, ...built.buckets.map(() => ({ wch: 12 })), { wch: 12 }, { wch: 12 }, { wch: 13 }, { wch: 10 }, { wch: 11 }]
+    const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
+    const dHead = ['Точка', 'Поставщик', 'Товар', 'Фасовка', 'Дата', 'День недели', 'Кол-во', 'Сумма, ₸', 'Цена, ₸', 'К прошлой поставке, %', 'План', 'К плану, %']
+    const dLines = visible.flatMap((p) => p.deliveries.map((d, i) => {
+      const prev = i ? p.deliveries[i - 1] : null
+      return [venueLabel(p.restaurant), p.supplier, p.product, p.pack, d.daily ? d.start : `${d.start} – ${d.end} (весь период)`,
+        d.daily ? WD[new Date(d.start + 'T00:00:00Z').getUTCDay()] : '', r2(d.qty), r2(d.sum), r2(d.unit),
+        prev ? pc(d.unit / prev.unit - 1) : '', r2(d.plan), d.plan ? pc((d.unit - d.plan) / d.plan) : '']
+    }))
+    const ws2 = XLSX.utils.aoa_to_sheet([title, dHead, ...dLines])
+    ws2['!cols'] = [{ wch: 22 }, { wch: 24 }, { wch: 30 }, { wch: 12 }, { wch: 24 }, { wch: 6 }, { wch: 9 }, { wch: 11 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 10 }]
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'Динамика')
+    XLSX.utils.book_append_sheet(wb, ws2, 'Поставки по дням')
+    const stamp = new Date().toISOString().slice(0, 10)
+    XLSX.writeFile(wb, `dinamika-cen-${from}_${to}-${gran}-${stamp}.xlsx`) // как в Проверке цен: латиница, без «..» и пробелов
+  }
   const openPosition = (p: Position) => { setProduct(p.product); setSelKey(p.key); setScrollTick((n) => n + 1) }
   useEffect(() => { if (scrollTick) detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, [scrollTick])
 
@@ -326,6 +356,10 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
               <span>{syncing ? (updateStep || 'Обновляю…') : status?.syncing ? 'Идёт обновление…' : 'Обновить iiko'}</span>
             </button>
           </>)}
+          <button onClick={() => void exportExcel()} disabled={!visible.length} title="Скачать в Excel: таблица (все периоды) и каждая поставка по дням"
+            className="btn h-10 shrink-0 border border-ink-600 bg-ink-900/60 text-fg-100 hover:border-ink-500 disabled:opacity-50">
+            <IDownload width={16} height={16} /> <span className="hidden xl:inline">Excel</span>
+          </button>
           {loading && loaded.length > 0 && <span className="text-xs text-fg-500">Обновляю…</span>}
         </div>
         {updMsg && !syncing && (
