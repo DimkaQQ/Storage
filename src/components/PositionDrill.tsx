@@ -1,5 +1,6 @@
-import { useMemo } from 'react'
-import { Delivery, Position, FLAT_EPS, fmtDate } from '../lib/dynamics'
+import { useEffect, useMemo, useState } from 'react'
+import { Delivery, Position, Granularity, FLAT_EPS, fmtDate, bucketOf } from '../lib/dynamics'
+import { IChevron } from './icons'
 import { money, signedMoney, pct, fmt } from '../lib/data'
 
 /**
@@ -8,7 +9,13 @@ import { money, signedMoney, pct, fmt } from '../lib/data'
  * (та же детализация) — дата, количество, сумма, цена, скачок к прошлой поставке и отклонение от плана.
  * Цена по дням есть только у месяцев с раскладкой по дням (загружены «Обновить iiko» после ноября 2026); у остальных — одна цена
  * на весь месяц, это подписано.
+ * «Провалиться глубже» (2 декабря 2026): таблица показывает группы текущего уровня (месяцы/недели…), клик по группе открывает её
+ * следующий уровень (месяц → недели → дни), путь «Все › Ноябрь 2026 › Нед. с 02.11» — назад; переключатель уровня сразу до «Дней».
+ * Плитки и график считаются по тому, во что провалились.
  */
+const LEVELS: Granularity[] = ['day', 'week', 'month', 'quarter', 'halfyear', 'year'] // от мелкого к крупному
+const LEVEL_LABEL: Record<Granularity, string> = { day: 'Дни', week: 'Недели', month: 'Месяцы', quarter: 'Кварталы', halfyear: 'Полугодия', year: 'Годы' }
+const FINER: Record<Granularity, Granularity> = { year: 'month', halfyear: 'month', quarter: 'month', month: 'week', week: 'day', day: 'day' }
 const WD = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб']
 const MON = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
 const dayLabel = (d: Delivery) => {
@@ -23,21 +30,43 @@ const qtyNf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 })
 const q3 = (n: number) => qtyNf.format(n)
 const tone = (x: number | null) => (x == null ? 'text-fg-500' : x > FLAT_EPS ? 'text-bad' : x < -FLAT_EPS ? 'text-good' : 'text-fg-400')
 
-export default function PositionDrill({ p, onChart }: { p: Position; onChart: () => void }) {
-  const d = p.deliveries
+export default function PositionDrill({ p, gran, onChart }: { p: Position; gran: Granularity; onChart: () => void }) {
+  const all = p.deliveries
+  const [trail, setTrail] = useState<{ g: Granularity; key: string; label: string }[]>([]) // куда провалились
+  const [level, setLevel] = useState<Granularity>(gran)                                  // что перечисляем в таблице
+  const inPath = (x: Delivery) => trail.every((s) => bucketOf(x.start, s.g).key === s.key)
+  const d = useMemo(() => all.filter(inPath), [all, trail]) // eslint-disable-line react-hooks/exhaustive-deps
+  const prevOf = useMemo(() => new Map(all.map((x, i) => [x, i ? all[i - 1] : null] as const)), [all]) // прошлая поставка — по всей истории
+  // группы уровня level по всей истории (чтобы у первой группы внутри месяца было с чем сравнить), потом — только внутри пути
+  const levelGroups = useMemo(() => {
+    if (level === 'day') return []
+    const m = new Map<string, { key: string; label: string; items: Delivery[] }>()
+    for (const x of all) { const b = bucketOf(x.start, level); const g = m.get(b.key) ?? { key: b.key, label: b.label, items: [] }; g.items.push(x); m.set(b.key, g) }
+    const avgOf = (items: Delivery[]) => { let q = 0, s = 0; for (const v of items) { q += v.qty; s += v.sum } return q ? s / q : null }
+    // цифры строки — только по поставкам внутри пути (неделя на стыке месяцев не тянет соседний месяц);
+    // «К прошлому» — к предыдущей группе по всей истории (у первой недели месяца — последняя неделя прошлого месяца)
+    const arr = [...m.values()].sort((a, b) => a.key.localeCompare(b.key)).map((g, i, list) => {
+      const items = g.items.filter(inPath)
+      let q = 0, s = 0, mn = Infinity, mx = -Infinity
+      for (const v of items) { q += v.qty; s += v.sum; mn = Math.min(mn, v.unit); mx = Math.max(mx, v.unit) }
+      return { ...g, items, qty: q, sum: s, avg: q ? s / q : 0, min: mn, max: mx, prevAvg: i ? avgOf(list[i - 1].items) : null }
+    })
+    return arr.filter((g) => g.items.length > 0).reverse() // свежие сверху
+  }, [all, level, trail]) // eslint-disable-line react-hooks/exhaustive-deps
+  const deeper = LEVELS.slice(0, LEVELS.indexOf(trail.length ? FINER[trail[trail.length - 1].g] : gran) + 1).reverse() // доступные уровни: от текущего до дней
+  const open = (g: { key: string; label: string }) => { setTrail((ps) => [...ps, { g: level, key: g.key, label: g.label }]); setLevel(FINER[level]) }
+  const back = (n: number) => { const ps = trail.slice(0, n); setTrail(ps); setLevel(n ? FINER[ps[n - 1].g] : gran) }
   const stats = useMemo(() => {
     let qty = 0, sum = 0, min = Infinity, max = -Infinity, jumps = 0
     d.forEach((x, i) => { qty += x.qty; sum += x.sum; min = Math.min(min, x.unit); max = Math.max(max, x.unit); if (i && Math.abs(x.unit / d[i - 1].unit - 1) > FLAT_EPS) jumps++ })
     return { qty, sum, avg: qty ? sum / qty : 0, min, max, spread: min > 0 ? (max - min) / min : null, jumps }
   }, [d])
-  const groups = useMemo(() => {
-    const m = new Map<string, { label: string; items: { x: Delivery; prev: Delivery | null }[] }>()
-    d.forEach((x, i) => { const g = m.get(x.bucket) ?? { label: x.bucketLabel, items: [] }; g.items.push({ x, prev: i ? d[i - 1] : null }); m.set(x.bucket, g) })
-    return [...m.entries()].sort((a, b) => b[0].localeCompare(a[0])) // свежие сверху
-  }, [d])
   const noDays = [...new Set(d.filter((x) => !x.daily).map((x) => x.period))]
   const reloadable = noDays.some((p) => /^\d{4}-\d{2}$/.test(p)) // помочь может только перезагрузка месяца; у старых отрезков дат дней нет
   const last = d[d.length - 1]
+  // путь опустел (сменили период страницы, а строка осталась открытой) — возвращаемся к «Все поставки», а не пустой блок
+  useEffect(() => { if (!d.length && trail.length) { setTrail([]); setLevel(gran) } }, [d.length, trail.length, gran])
+  if (!last) return null
 
   // график: точки по порядку поставок, линия плана пунктиром
   const W = 640, H = 120, PAD = 8
@@ -92,39 +121,74 @@ export default function PositionDrill({ p, onChart }: { p: Position; onChart: ()
         </div>
       )}
 
-      <div className="max-h-[420px] overflow-y-auto rounded-lg border border-ink-700">
-        <table className="w-full text-sm">
-          <thead className="sticky top-0 z-10 bg-ink-850 text-left text-xs text-fg-500">
-            <tr><th className="py-2 pl-3 pr-2">Дата поставки</th><th className="pr-2 text-right">Кол-во</th><th className="pr-2 text-right">Сумма</th><th className="pr-2 text-right">Цена</th><th className="pr-2 text-right">К прошлой поставке</th><th className="pr-3 text-right">К плану</th></tr>
-          </thead>
-          <tbody>
-            {groups.map(([key, g]) => {
-              let q = 0, s = 0, mn = Infinity, mx = -Infinity
-              for (const { x: v } of g.items) { q += v.qty; s += v.sum; mn = Math.min(mn, v.unit); mx = Math.max(mx, v.unit) }
-              return [
-                <tr key={key} className="border-t border-ink-700 bg-ink-800/60 text-xs">
-                  <td className="py-1.5 pl-3 pr-2 font-semibold text-fg-200" colSpan={3}>{g.label} <span className="font-normal text-fg-500">· поставок: {g.items.length}</span></td>
-                  <td className="pr-2 text-right tabular-nums text-fg-200" title="Средняя по объёму за группу">{money(s / q)}</td>
-                  <td className="pr-2 text-right text-fg-500" colSpan={2}>{mn === mx ? 'цена одна' : <span className={mx / mn - 1 > FLAT_EPS ? 'text-warn' : ''}>от {money(mn)} до {money(mx)}</span>}</td>
-                </tr>,
-                ...[...g.items].reverse().map(({ x: v, prev }, i) => {
-                  const step = prev ? v.unit / prev.unit - 1 : null
-                  const dev = v.plan ? (v.unit - v.plan) / v.plan : null
-                  return (
-                    <tr key={`${key}-${i}`} className="border-t border-ink-800 text-fg-200">
-                      <td className="py-1.5 pl-3 pr-2 whitespace-nowrap">{dayLabel(v)}{!v.daily && <span className="ml-1 text-[11px] text-warn">весь период</span>}</td>
-                      <td className="pr-2 text-right tabular-nums">{q3(v.qty)}</td>
-                      <td className="pr-2 text-right tabular-nums text-fg-400">{money(v.sum)}</td>
-                      <td className={`pr-2 text-right font-medium tabular-nums ${tone(step)}`}>{money(v.unit)}</td>
-                      <td className={`pr-2 text-right tabular-nums whitespace-nowrap ${tone(step)}`}>{step == null ? '—' : Math.abs(step) <= FLAT_EPS ? 'без изменений' : <>{pct(step)} <span className="text-xs opacity-80">{signedMoney(v.unit - prev!.unit)}</span></>}</td>
-                      <td className={`pr-3 text-right tabular-nums ${tone(dev)}`}>{dev == null ? '—' : pct(dev)}</td>
-                    </tr>
-                  )
-                }),
-              ]
-            })}
-          </tbody>
-        </table>
+      {/* путь и уровень: «провалиться» в месяц → недели → дни */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
+          <button onClick={() => back(0)} className={`rounded-md px-1.5 py-0.5 ${trail.length ? 'text-brand-300 hover:bg-brand-500/10' : 'font-semibold text-fg-100'}`}>Все поставки</button>
+          {trail.map((s, i) => (
+            <span key={s.key} className="flex items-center gap-1">
+              <IChevron width={12} height={12} className="text-fg-600" />
+              <button onClick={() => back(i + 1)} className={`rounded-md px-1.5 py-0.5 ${i < trail.length - 1 ? 'text-brand-300 hover:bg-brand-500/10' : 'font-semibold text-fg-100'}`}>{s.label}</button>
+            </span>
+          ))}
+        </div>
+        {deeper.length > 1 && (
+          <div className="inline-flex rounded-lg border border-ink-700 bg-ink-900 p-0.5" title="Чем показывать: группами или каждый день">
+            {deeper.map((g) => (
+              <button key={g} onClick={() => setLevel(g)} className={`h-8 rounded-md px-3 text-xs ${level === g ? 'bg-brand-500/20 font-semibold text-fg-50' : 'text-fg-300 hover:bg-ink-800'}`}>{LEVEL_LABEL[g]}</button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="max-h-[460px] overflow-y-auto rounded-lg border border-ink-700">
+        {level === 'day' ? (
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 z-10 bg-ink-850 text-left text-xs text-fg-500">
+              <tr><th className="py-2 pl-3 pr-2">Дата поставки</th><th className="pr-2 text-right">Кол-во</th><th className="pr-2 text-right">Сумма</th><th className="pr-2 text-right">Цена</th><th className="pr-2 text-right">К прошлой поставке</th><th className="pr-3 text-right">К плану</th></tr>
+            </thead>
+            <tbody>
+              {[...d].reverse().map((v, i) => {
+                const prev = prevOf.get(v) ?? null
+                const step = prev ? v.unit / prev.unit - 1 : null
+                const dev = v.plan ? (v.unit - v.plan) / v.plan : null
+                return (
+                  <tr key={i} className="border-t border-ink-800 text-fg-200">
+                    <td className="py-1.5 pl-3 pr-2 whitespace-nowrap">{dayLabel(v)}{!v.daily && <span className="ml-1 text-[11px] text-warn">весь период</span>}</td>
+                    <td className="pr-2 text-right tabular-nums">{q3(v.qty)}</td>
+                    <td className="pr-2 text-right tabular-nums text-fg-400">{money(v.sum)}</td>
+                    <td className={`pr-2 text-right font-medium tabular-nums ${tone(step)}`}>{money(v.unit)}</td>
+                    <td className={`pr-2 text-right tabular-nums whitespace-nowrap ${tone(step)}`}>{step == null ? '—' : Math.abs(step) <= FLAT_EPS ? 'без изменений' : <>{pct(step)} <span className="text-xs opacity-80">{signedMoney(v.unit - prev!.unit)}</span></>}</td>
+                    <td className={`pr-3 text-right tabular-nums ${tone(dev)}`}>{dev == null ? '—' : pct(dev)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 z-10 bg-ink-850 text-left text-xs text-fg-500">
+              <tr><th className="py-2 pl-3 pr-2">{LEVEL_LABEL[level]}</th><th className="pr-2 text-right">Поставок</th><th className="pr-2 text-right">Кол-во</th><th className="pr-2 text-right">Сумма</th><th className="pr-2 text-right">Средняя цена</th><th className="pr-2 text-right">Мин. – макс.</th><th className="pr-3 text-right">К прошлому</th></tr>
+            </thead>
+            <tbody>
+              {levelGroups.map((g) => {
+                const items = g.items
+                const step = g.prevAvg ? g.avg / g.prevAvg - 1 : null
+                return (
+                  <tr key={g.key} onClick={() => open(g)} title={`Открыть: ${g.label} — ${LEVEL_LABEL[FINER[level]].toLowerCase()}`} className="cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-brand-500/[0.06]">
+                    <td className="py-2 pl-3 pr-2 whitespace-nowrap font-medium text-fg-100"><span className="inline-flex items-center gap-1.5"><IChevron width={12} height={12} className="text-brand-300" />{g.label}</span></td>
+                    <td className="pr-2 text-right tabular-nums">{items.length}</td>
+                    <td className="pr-2 text-right tabular-nums">{q3(g.qty)}</td>
+                    <td className="pr-2 text-right tabular-nums text-fg-400">{money(g.sum)}</td>
+                    <td className={`pr-2 text-right font-medium tabular-nums ${tone(step)}`}>{money(g.avg)}</td>
+                    <td className="pr-2 text-right tabular-nums whitespace-nowrap">{g.min === g.max ? <span className="text-fg-500">цена одна</span> : <span className={g.max / g.min - 1 > FLAT_EPS ? 'text-warn' : ''}>{money(g.min)} – {money(g.max)}</span>}</td>
+                    <td className={`pr-3 text-right tabular-nums whitespace-nowrap ${tone(step)}`}>{step == null ? '—' : Math.abs(step) <= FLAT_EPS ? 'без изменений' : pct(step)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   )

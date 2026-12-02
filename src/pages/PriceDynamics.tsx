@@ -364,7 +364,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                       <td className={`pr-2 whitespace-nowrap text-right tabular-nums ${tone}`}>{p.impact == null || t === 'flat' ? '—' : signedMoney(p.impact)}</td>
                       <td className="whitespace-nowrap text-right tabular-nums">{p.plan == null ? <span className="text-fg-600">—</span> : <>{money(p.plan)}<div className={`text-xs ${p.devPct == null ? '' : p.devPct > FLAT_EPS ? 'text-bad' : p.devPct < -FLAT_EPS ? 'text-good' : 'text-fg-400'}`}>{p.devPct == null ? '' : pct(p.devPct)}</div></>}</td>
                     </tr>
-                    {openKey === p.key && <tr><td colSpan={shownBuckets.length + 5} className="pb-3 pt-1"><PositionDrill p={p} onChart={() => openPosition(p)} /></td></tr>}
+                    {openKey === p.key && <tr><td colSpan={shownBuckets.length + 5} className="pb-3 pt-1"><PositionDrill key={gran} p={p} gran={gran} onChart={() => openPosition(p)} /></td></tr>}
                     </Fragment>)
                 })}</tbody>
               </table>
