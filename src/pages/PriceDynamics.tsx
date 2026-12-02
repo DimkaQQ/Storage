@@ -7,7 +7,9 @@ import { Granularity, PeriodRows, Position, Series, addDays, bucketOf, buildPosi
 import MultiSelectFilter from '../components/MultiSelectFilter'
 import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint } from '../components/ui'
-import { ISearch, ISort, IChevron } from '../components/icons'
+import { ISearch, ISort, IChevron, ISync, ICheck, IClose } from '../components/icons'
+import PeriodPicker, { periodTitle } from '../components/PeriodPicker'
+import { useAuth, levelOf, can } from '../lib/auth'
 import FilterDropdown from '../components/FilterDropdown'
 import PositionDrill from '../components/PositionDrill'
 import DynamicsPeriodPicker, { snapRange, changeGran } from '../components/DynamicsPeriodPicker'
@@ -66,7 +68,9 @@ function ProductPicker({ value, onChange, options }: { value: string; onChange: 
  * показываются одной точкой на месяц, в колонке «Данные за» видно, за какие даты точка на самом деле.
  */
 export default function PriceDynamics({ active = true }: { active?: boolean }) {
-  const { edits, periods, restaurants, venueLabel, status, dataVersion } = useEdits()
+  const { edits, periods, restaurants, venueLabel, status, dataVersion, updateAll, updateStep, syncing } = useEdits()
+  // «Обновить iiko» — как в «Проверке цен» (роли 4–6; у роли 2 кнопки нет — сервер всё равно не пустит)
+  const canSync = can.priceCheck(levelOf(useAuth().user))
   const manual = !!status?.manualLinks
   const allPeriods = useMemo(() => periods.map((p) => p.period), [periods])
   const latestEnd = useMemo(() => allPeriods.reduce((m, p) => { const e = periodSpan(p).end; return e > m ? e : m }, ''), [allPeriods])
@@ -119,6 +123,15 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   // byHand=false — кнопка «Показать «по …»» под таблицей: даты меняются вместе с детализацией, но человек их сам не выбирал (без предупреждения о пропусках)
   const userRange = (v: { gran: Granularity; from: string; to: string }, byHand = true) => { autoWindow.current = false; if (byHand) setPickedDates(true); setGran(v.gran); setFrom(v.from); setTo(v.to) }
   const loadedSpans = useMemo(() => allPeriods.map((p) => { const s = periodSpan(p); return [s.start, s.end] as [string, string] }), [allPeriods])
+
+  // «Обновить iiko»: по умолчанию — месяц конца окна (не позже текущего), можно выбрать свои даты
+  const [loadPeriod, setLoadPeriod] = useState<string | null>(null)
+  const nowMonth = (() => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}` })()
+  const loadKey = loadPeriod ?? (to && to.slice(0, 7) < nowMonth ? to.slice(0, 7) : nowMonth)
+  const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
+  const updBusy = useRef(false)
+  // после загрузки данные меняются (dataVersion) — кэш периодов сбрасывается и динамика пересчитывается сама
+  const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdMsg(null); try { setUpdMsg(await updateAll(null, loadKey)) } finally { updBusy.current = false } }
 
   const chosen = useMemo(() => (from && to && from <= to ? pickPeriods(allPeriods, from, to) : []), [allPeriods, from, to])
 
@@ -299,8 +312,25 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
           <MultiSelectFilter allLabel="Поставщики" options={supplierOptions} selected={supSel} onChange={setSupSel} />
           {/* период и детализация — один выбор с календарём нужных единиц (дни, недели, месяцы, кварталы, полугодия, годы) */}
           <DynamicsPeriodPicker gran={gran} from={from} to={to} loaded={loadedSpans} onChange={userRange} />
+          {canSync && (<>
+            {/* за какие даты загрузить из iiko (только «Свои даты»); не выбирали — месяц конца окна динамики */}
+            <PeriodPicker periods={periods} value={loadKey} onChange={setLoadPeriod} only="days" compact prefix="Период загрузки:" applyLabel="Загружать"
+              title={`За какие даты загрузить закупки из iiko кнопкой «Обновить iiko»: ${periodTitle(loadKey)}`} />
+            <button onClick={runUpdate} disabled={syncing || !!status?.syncing}
+              title={`Обновить iiko: все города, ${periodTitle(loadKey)}. Только закупки из iiko; после загрузки динамика пересчитается сама.`}
+              className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
+              <ISync width={16} height={16} className={syncing || status?.syncing ? 'animate-spin' : ''} />
+              {/* на узком экране (до 1280 px) — только значок, иначе поле периода сжимается до «Месяцы: С» */}
+              <span className={syncing || status?.syncing ? '' : 'hidden xl:inline'}>{syncing ? (updateStep || 'Обновляю…') : status?.syncing ? 'Идёт обновление…' : 'Обновить iiko'}</span>
+            </button>
+          </>)}
           {loading && loaded.length > 0 && <span className="text-xs text-fg-500">Обновляю…</span>}
         </div>
+        {updMsg && !syncing && (
+          <div className={`mt-3 chip ${updMsg.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
+            {updMsg.ok ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}{updMsg.message}
+          </div>
+        )}
       </div>
 
       {missing.length > 0 && !loading && !noData && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">В выбранных датах нет загруженных данных за: {missing.join(', ')}. Нажмите «Обновить iiko» в «Проверке цен» за эти месяцы — тогда они появятся в таблице.</div>}

@@ -208,7 +208,7 @@ export default function DynamicsPeriodPicker({ gran, from, to, loaded, onChange 
 
   const tab = GRAN_TABS.find((t) => t.id === gran)!
   return (
-    <div ref={box} className="relative min-w-0 shrink">
+    <div ref={box} className="relative min-w-[200px] shrink">
       <button type="button" onClick={() => setOpen((v) => !v)} title={`Период и детализация: ${tab.plural}, ${rangeTitle(from, to, gran)}`}
         className={`flex h-10 w-full min-w-0 items-center gap-2 rounded-lg border bg-ink-900/60 px-3 text-sm text-fg-100 hover:border-ink-500 ${open ? 'border-brand-500' : 'border-ink-600'}`}>
         <IClock width={15} height={15} className="hidden shrink-0 text-fg-500 xl:block" />
