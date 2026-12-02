@@ -364,10 +364,10 @@ app.post('/api/manual-links', requireAuth, requireAdmin, (req, res) => {
   res.json({ ok: true, manualLinks: req.body?.enabled === true })
 })
 
-// «Обновить iiko» (закупки) — ролям 4, 5, 6 (у роли 2 «Проверки цен» нет); занято — отвечаем busy, клиент дождётся и повторит
-// не чаще раза в минуту для ролей ниже 6 (чужие кнопки нельзя нажимать в цикле: каждый запуск — тяжёлая загрузка из iiko)
+// «Обновить iiko» (закупки) — всем ролям (решение заказчика 2.12.2026: запретов на обновление нет); занято — отвечаем busy, клиент дождётся и повторит
+// один и тот же месяц — не чаще раза в минуту для ролей ниже 6 (чужие кнопки нельзя нажимать в цикле: каждый запуск — тяжёлая загрузка из iiko)
 const lastManualSync = {}
-app.post('/api/sync', requireAuth, requireLevel(4), (req, res) => {
+app.post('/api/sync', requireAuth, (req, res) => {
   const period = req.body?.period
   if (period !== undefined && !isValidPeriod(period)) {
     return res.status(400).json({ ok: false, message: 'period должен быть в формате YYYY-MM или ГГГГ-ММ-ДД..ГГГГ-ММ-ДД' })
@@ -376,8 +376,11 @@ app.post('/api/sync', requireAuth, requireLevel(4), (req, res) => {
   if (city !== undefined && city !== 'Алматы' && city !== 'Астана') return res.status(400).json({ ok: false, message: 'city: Алматы или Астана' })
   const orgId = req.auth.orgId
   if (syncing[orgId]) return res.status(409).json({ ok: false, busy: true, message: 'Обновление уже выполняется' })
-  if (!(req.auth?.level >= 6) && Date.now() - (lastManualSync[orgId] ?? 0) < 60_000) return res.status(429).json({ ok: false, message: 'Данные только что обновляли — подождите минуту и нажмите снова' })
-  lastManualSync[orgId] = Date.now()
+  // ограничение — на ПОВТОР того же месяца и города (не на любую загрузку): «Обновить iiko» за полугодие грузит месяцы подряд
+  // отдельными запросами, и общий лимит «раз в минуту» обрывал бы второй месяц
+  const rlKey = `${orgId}|${period ?? ''}|${city ?? ''}`
+  if (!(req.auth?.level >= 6) && Date.now() - (lastManualSync[rlKey] ?? 0) < 60_000) return res.status(429).json({ ok: false, message: 'Этот месяц только что обновляли — подождите минуту и нажмите снова' })
+  lastManualSync[rlKey] = Date.now()
   audit(req, CAT.DATA, 'Загрузил закупки из iiko', [period ? `период ${periodLabelFor(period)}` : 'текущий месяц', city ? `город ${city}` : ''].filter(Boolean).join(', '))
   // Не ждём runSync здесь — у реального iikoServer запрос за полный месяц
   // может идти десятками секунд (см. таймаут 60с в iikoServerFacts), а между

@@ -23,7 +23,7 @@ export const can = {
   team: (l: number) => l >= 6,          // «Команда», журнал, разделы разработчика
   matrix: (l: number) => l >= 5,        // «Сохранение матрицы»
   edit: (l: number) => l >= 5,          // покраска, заметки, выбор варианта, правки Справочников
-  priceCheck: (l: number) => l >= 4,    // «Проверка цен», «Справочники» (просмотр), «Обновить iiko»
+  priceCheck: (l: number) => l >= 4,    // «Проверка цен», «Справочники» (просмотр); «Обновить iiko» — все роли
 }
 export const ROLE_INFO: { level: number; title: string; hint: string }[] = [
   { level: 6, title: 'Роль 6', hint: 'Все вкладки' },

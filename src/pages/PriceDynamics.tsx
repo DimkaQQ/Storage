@@ -9,7 +9,6 @@ import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint } from '../components/ui'
 import { ISearch, ISort, IChevron, ISync, ICheck, IClose } from '../components/icons'
 import { periodTitle } from '../components/PeriodPicker'
-import { useAuth, levelOf, can } from '../lib/auth'
 import FilterDropdown from '../components/FilterDropdown'
 import PositionDrill from '../components/PositionDrill'
 import DynamicsPeriodPicker, { snapRange, changeGran } from '../components/DynamicsPeriodPicker'
@@ -69,8 +68,6 @@ function ProductPicker({ value, onChange, options }: { value: string; onChange: 
  */
 export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const { edits, periods, restaurants, venueLabel, status, dataVersion, updateAll, updateStep, syncing } = useEdits()
-  // «Обновить iiko» — как в «Проверке цен» (роли 4–6; у роли 2 кнопки нет — сервер всё равно не пустит)
-  const canSync = can.priceCheck(levelOf(useAuth().user))
   const manual = !!status?.manualLinks
   const allPeriods = useMemo(() => periods.map((p) => p.period), [periods])
   const latestEnd = useMemo(() => allPeriods.reduce((m, p) => { const e = periodSpan(p).end; return e > m ? e : m }, ''), [allPeriods])
@@ -321,7 +318,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
           <MultiSelectFilter allLabel="Поставщики" options={supplierOptions} selected={supSel} onChange={setSupSel} />
           {/* период и детализация — один выбор с календарём нужных единиц (дни, недели, месяцы, кварталы, полугодия, годы) */}
           <DynamicsPeriodPicker gran={gran} from={from} to={to} loaded={loadedSpans} onChange={userRange} />
-          {canSync && (<>
+          {(<>
             <button onClick={runUpdate} disabled={syncing || !!status?.syncing}
               title={`Обновить iiko за выбранный период: ${loadKey ? periodTitle(loadKey) : '—'} (все города, только закупки). Период — в выборе «${GRAN.find((g) => g.id === gran)?.label ?? ''}» слева; после загрузки динамика пересчитается сама.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
