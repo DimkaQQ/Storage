@@ -7,10 +7,10 @@ import { Granularity, PeriodRows, Position, Series, addDays, bucketOf, buildPosi
 import MultiSelectFilter from '../components/MultiSelectFilter'
 import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint } from '../components/ui'
-import { ISearch, ILayers, ISort, IChevron } from '../components/icons'
+import { ISearch, ISort, IChevron } from '../components/icons'
 import FilterDropdown from '../components/FilterDropdown'
 import PositionDrill from '../components/PositionDrill'
-import DateField from '../components/DateField'
+import DynamicsPeriodPicker, { snapRange, changeGran } from '../components/DynamicsPeriodPicker'
 
 interface Loaded { period: string; data: any; matching: any }
 
@@ -111,11 +111,14 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
     if (!latestEnd || !autoWindow.current) return
     const cut = addDays(latestEnd, -89)
     const starts = allPeriods.filter((p) => periodSpan(p).end >= cut).map((p) => periodSpan(p).start).sort()
-    setTo(latestEnd); setFrom(starts[0] && starts[0] < cut ? starts[0] : cut)
+    // целыми месяцами — как показывает кнопка периода («Месяцы: Сен – Ноя 2026»)
+    const w = snapRange(starts[0] && starts[0] < cut ? starts[0] : cut, latestEnd, 'month')
+    setGran('month'); setTo(w.to); setFrom(w.from)
   }, [latestEnd, allPeriods])
   const [pickedDates, setPickedDates] = useState(false) // даты выбраны руками (не пресетом и не окном по умолчанию) — только тогда предупреждаем о незагруженных месяцах
-  const userFrom = (v: string) => { autoWindow.current = false; setPickedDates(true); setFrom(v) }
-  const userTo = (v: string) => { autoWindow.current = false; setPickedDates(true); setTo(v) }
+  // byHand=false — кнопка «Показать «по …»» под таблицей: даты меняются вместе с детализацией, но человек их сам не выбирал (без предупреждения о пропусках)
+  const userRange = (v: { gran: Granularity; from: string; to: string }, byHand = true) => { autoWindow.current = false; if (byHand) setPickedDates(true); setGran(v.gran); setFrom(v.from); setTo(v.to) }
+  const loadedSpans = useMemo(() => allPeriods.map((p) => { const s = periodSpan(p); return [s.start, s.end] as [string, string] }), [allPeriods])
 
   const chosen = useMemo(() => (from && to && from <= to ? pickPeriods(allPeriods, from, to) : []), [allPeriods, from, to])
 
@@ -245,15 +248,26 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
     if (!pickedDates || !from || !to || from > to) return [] as string[]
     const out: string[] = []
     let y = +from.slice(0, 4), m = +from.slice(5, 7)
-    const last = to.slice(0, 7)
+    // после последних загруженных данных — не «пропуск» (период в календаре берётся целыми кварталами/годами и заходит в будущее)
+    const now = new Date(), thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    const last = to.slice(0, 7) < thisMonth ? to.slice(0, 7) : thisMonth // будущие месяцы — не пропуск
     for (let guard = 0; guard < 60; guard++) {
       const key = `${y}-${String(m).padStart(2, '0')}`
       if (key > last) break
       const sp = periodSpan(key)
-      if (!chosen.some((p) => { const c = periodSpan(p); return c.start <= sp.end && c.end >= sp.start })) out.push(bucketOf(`${key}-01`, 'month').label)
+      if (!chosen.some((p) => { const c = periodSpan(p); return c.start <= sp.end && c.end >= sp.start })) out.push(key)
       m++; if (m > 12) { m = 1; y++ }
     }
-    return out
+    // подряд идущие месяцы — одним отрезком: «Январь 2026 – Август 2026», а не восемь названий
+    const runs: string[] = []
+    for (let i = 0; i < out.length; i++) {
+      let j = i
+      while (j + 1 < out.length && periodSpan(out[j + 1]).start === addDays(periodSpan(out[j]).end, 1)) j++
+      const a = bucketOf(`${out[i]}-01`, 'month').label, b = bucketOf(`${out[j]}-01`, 'month').label
+      runs.push(i === j ? a : `${a} – ${b}`)
+      i = j
+    }
+    return runs
   }, [pickedDates, from, to, chosen])
   // период шире выбранных дат: позиции с раскладкой по дням режутся по датам, а без неё берутся целиком — предупреждаем только о таких
   const wider = chosen.filter((p) => {
@@ -283,19 +297,17 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
           </div>
           <MultiSelectFilter allLabel="Вся сеть" options={restaurantOptions} selected={scope} onChange={setScope} />
           <MultiSelectFilter allLabel="Поставщики" options={supplierOptions} selected={supSel} onChange={setSupSel} />
-          <DateField label="с" value={from} max={to || undefined} onChange={userFrom} />
-          <DateField label="по" value={to} min={from || undefined} onChange={userTo} />
-          <FilterDropdown label="Детализация" icon={ILayers} noAll wide value={GRAN.find((g) => g.id === gran)!.label} options={GRAN.map((g) => g.label)}
-            onChange={(l) => { const g = GRAN.find((x) => x.label === l); if (g) setGran(g.id) }} />
+          {/* период и детализация — один выбор с календарём нужных единиц (дни, недели, месяцы, кварталы, полугодия, годы) */}
+          <DynamicsPeriodPicker gran={gran} from={from} to={to} loaded={loadedSpans} onChange={userRange} />
           {loading && loaded.length > 0 && <span className="text-xs text-fg-500">Обновляю…</span>}
         </div>
       </div>
 
-      {missing.length > 0 && !loading && !noData && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">В выбранных датах нет загруженных данных за: {missing.join(', ')}. Нажмите «Обновить» в «Проверке цен» за эти месяцы — тогда они появятся в таблице.</div>}
+      {missing.length > 0 && !loading && !noData && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">В выбранных датах нет загруженных данных за: {missing.join(', ')}. Нажмите «Обновить iiko» в «Проверке цен» за эти месяцы — тогда они появятся в таблице.</div>}
       {wider.length > 0 && !loading && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">Загруженные периоды шире выбранных дат ({wider.join(', ')}): у части позиций нет цены по дням, для них цена считается по периоду целиком. Месяц можно загрузить заново («Проверка цен» → «Обновить iiko»), тогда появятся дни.</div>}
       {error && <div className="rounded-lg border border-bad/30 bg-bad/10 px-4 py-2 text-xs text-bad">{error}</div>}
       {blocking && <EmptyHint>Загружаю периоды…</EmptyHint>}
-      {noData && <EmptyHint>За выбранные даты нет загруженных периодов. Нажмите «Обновить» в «Проверке цен».</EmptyHint>}
+      {noData && <EmptyHint>За выбранные даты нет загруженных периодов. Нажмите «Обновить iiko» в «Проверке цен».</EmptyHint>}
 
 
       {!loading && !noData && built.positions.length === 0 && <EmptyHint>В выбранных периодах и ресторанах нет закупок с ценой.</EmptyHint>}
@@ -316,10 +328,14 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
               </div>
             </div>
 
+            {built.buckets.length === 1 && (
+              // одна колонка — сравнивать не с чем (например, выбрано одно полугодие): подсказываем, как увидеть изменение
+              <div className="mb-3 text-xs text-fg-400">В выбранном периоде одна колонка ({built.buckets[0].label}) — сравнивать не с чем. Выберите в «Периоде» две единицы и больше (например, 3 и 4 квартал) или детализацию помельче.</div>
+            )}
             {built.buckets.length > MAX_COLS && !allCols && (
               <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-400">
                 <span>Показаны последние {MAX_COLS} из {built.buckets.length} периодов.</span>
-                {coarser[gran] && <button onClick={() => setGran(coarser[gran]!)} className="text-brand-300 hover:underline">Показать «{GRAN.find((x) => x.id === coarser[gran])!.label}»</button>}
+                {coarser[gran] && <button onClick={() => userRange({ gran: coarser[gran]!, ...(from && to ? changeGran(from, to, coarser[gran]!) : { from, to }) }, false)} className="text-brand-300 hover:underline">Показать «{GRAN.find((x) => x.id === coarser[gran])!.label}»</button>}
               </div>
             )}
             <div className="overflow-x-auto">
