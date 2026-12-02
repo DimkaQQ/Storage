@@ -236,7 +236,8 @@ interface Ctx {
   syncing: boolean
   // «Обновить» в Проверке цен: закупки из iiko за открытый период + пересчёт. Матрица из Google-таблицы обновляется в «Сохранении матрицы»
   // period — за какие даты/месяц грузить из iiko (по умолчанию — открытый период); экран остаётся на открытом периоде
-  updateAll: (city?: string | null, period?: string | null) => Promise<{ ok: boolean; message: string }>
+  /** maxMonths — сколько месяцев периода грузить (по умолчанию 4; «Динамика цен» грузит всё окно, до 12) */
+  updateAll: (city?: string | null, period?: string | null, maxMonths?: number) => Promise<{ ok: boolean; message: string }>
   updateStep: string
   // растёт, когда данные или матрица на сервере изменились (обновление, фиксация цен): по нему страницы сбрасывают свои кэши
   dataVersion: number
@@ -613,7 +614,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   const [updateStep, setUpdateStep] = useState('')
   const [dataVersion, setDataVersion] = useState(0)
   const bumpData = useCallback(() => setDataVersion((n) => n + 1), [])
-  const updateAll = useCallback(async (city?: string | null, period?: string | null): Promise<{ ok: boolean; message: string }> => {
+  const updateAll = useCallback(async (city?: string | null, period?: string | null, maxMonths = 4): Promise<{ ok: boolean; message: string }> => {
     setSyncing(true)
     const key = period || periodKeyRef.current
     const problems: string[] = []
@@ -623,13 +624,13 @@ export function EditsProvider({ children }: { children: ReactNode }) {
       if (/^\d{4}-\d{2}$/.test(key)) months = [key]
       else if (range) {
         let y = Number(range[1]), m = Number(range[2])
-        while ((y < Number(range[3]) || (y === Number(range[3]) && m <= Number(range[4]))) && months.length < 4) {
+        while ((y < Number(range[3]) || (y === Number(range[3]) && m <= Number(range[4]))) && months.length < maxMonths) {
           months.push(`${y}-${String(m).padStart(2, '0')}`)
           if (++m > 12) { m = 1; y++ }
         }
       }
       if (!months.length) problems.push('закупки: этот период нельзя загрузить из iiko (выберите месяц или даты)')
-      if (range && months.length >= 4 && (Number(range[3]) * 12 + Number(range[4])) - (Number(range[1]) * 12 + Number(range[2])) >= 4) problems.push('обновлены только первые 4 месяца периода')
+      if (range && months.length >= maxMonths && (Number(range[3]) * 12 + Number(range[4])) - (Number(range[1]) * 12 + Number(range[2])) >= maxMonths) problems.push(`обновлены только первые ${maxMonths} мес. периода`)
       let stopped = false
       for (const m of months) {
         if (stopped) break

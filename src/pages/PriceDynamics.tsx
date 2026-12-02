@@ -8,7 +8,7 @@ import MultiSelectFilter from '../components/MultiSelectFilter'
 import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint } from '../components/ui'
 import { ISearch, ISort, IChevron, ISync, ICheck, IClose } from '../components/icons'
-import PeriodPicker, { periodTitle } from '../components/PeriodPicker'
+import { periodTitle } from '../components/PeriodPicker'
 import { useAuth, levelOf, can } from '../lib/auth'
 import FilterDropdown from '../components/FilterDropdown'
 import PositionDrill from '../components/PositionDrill'
@@ -124,14 +124,23 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const userRange = (v: { gran: Granularity; from: string; to: string }, byHand = true) => { autoWindow.current = false; if (byHand) setPickedDates(true); setGran(v.gran); setFrom(v.from); setTo(v.to) }
   const loadedSpans = useMemo(() => allPeriods.map((p) => { const s = periodSpan(p); return [s.start, s.end] as [string, string] }), [allPeriods])
 
-  // «Обновить iiko»: по умолчанию — месяц конца окна (не позже текущего), можно выбрать свои даты
-  const [loadPeriod, setLoadPeriod] = useState<string | null>(null)
-  const nowMonth = (() => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}` })()
-  const loadKey = loadPeriod ?? (to && to.slice(0, 7) < nowMonth ? to.slice(0, 7) : nowMonth)
+  // «Обновить iiko» грузит ровно выбранный период динамики (полугодие — все 6 месяцев), конец — не позже сегодня, не больше 12 месяцев
+  // (последних). Отдельного «Периода загрузки» здесь нет (решение заказчика 2 декабря 2026).
+  const LOAD_MAX = 12
+  const loadKey = useMemo(() => {
+    if (!from || !to) return ''
+    const t = new Date(), today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`
+    const end = to < today ? to : today
+    let start = from
+    const ey = +end.slice(0, 4), em = +end.slice(5, 7)
+    const firstAllowed = (() => { const k = ey * 12 + em - LOAD_MAX; return `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}-01` })()
+    if (start < firstAllowed) start = firstAllowed
+    return start <= end ? `${start}..${end}` : ''
+  }, [from, to])
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
   const updBusy = useRef(false)
   // после загрузки данные меняются (dataVersion) — кэш периодов сбрасывается и динамика пересчитывается сама
-  const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdMsg(null); try { setUpdMsg(await updateAll(null, loadKey)) } finally { updBusy.current = false } }
+  const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdMsg(null); try { setUpdMsg(loadKey ? await updateAll(null, loadKey, LOAD_MAX) : { ok: false, message: 'Выбранный период ещё не наступил — загружать нечего' }) } finally { updBusy.current = false } }
 
   const chosen = useMemo(() => (from && to && from <= to ? pickPeriods(allPeriods, from, to) : []), [allPeriods, from, to])
 
@@ -313,15 +322,11 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
           {/* период и детализация — один выбор с календарём нужных единиц (дни, недели, месяцы, кварталы, полугодия, годы) */}
           <DynamicsPeriodPicker gran={gran} from={from} to={to} loaded={loadedSpans} onChange={userRange} />
           {canSync && (<>
-            {/* за какие даты загрузить из iiko (только «Свои даты»); не выбирали — месяц конца окна динамики */}
-            <PeriodPicker periods={periods} value={loadKey} onChange={setLoadPeriod} only="days" compact prefix="Период загрузки:" applyLabel="Загружать"
-              title={`За какие даты загрузить закупки из iiko кнопкой «Обновить iiko»: ${periodTitle(loadKey)}`} />
             <button onClick={runUpdate} disabled={syncing || !!status?.syncing}
-              title={`Обновить iiko: все города, ${periodTitle(loadKey)}. Только закупки из iiko; после загрузки динамика пересчитается сама.`}
+              title={`Обновить iiko за выбранный период: ${loadKey ? periodTitle(loadKey) : '—'} (все города, только закупки). Период — в выборе «${GRAN.find((g) => g.id === gran)?.label ?? ''}» слева; после загрузки динамика пересчитается сама.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
               <ISync width={16} height={16} className={syncing || status?.syncing ? 'animate-spin' : ''} />
-              {/* на узком экране (до 1280 px) — только значок, иначе поле периода сжимается до «Месяцы: С» */}
-              <span className={syncing || status?.syncing ? '' : 'hidden xl:inline'}>{syncing ? (updateStep || 'Обновляю…') : status?.syncing ? 'Идёт обновление…' : 'Обновить iiko'}</span>
+              <span>{syncing ? (updateStep || 'Обновляю…') : status?.syncing ? 'Идёт обновление…' : 'Обновить iiko'}</span>
             </button>
           </>)}
           {loading && loaded.length > 0 && <span className="text-xs text-fg-500">Обновляю…</span>}
