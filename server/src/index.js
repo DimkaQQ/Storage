@@ -22,6 +22,7 @@ import { composeRange, monthBounds } from './range.js'
 import { buildDataset, resolveLivePeriod, periodLabelFor, cityForRestaurant } from './dataset.js'
 import { isValidPeriod, MONTH_RE } from './period.js'
 import { runIikoProbe } from './iikoProbe.js'
+import { fillSupplierLinksOnce } from './fillSupplierLinks.js'
 import { hashPassword, verifyPassword, signToken, requireAuth, requireAdmin, requireLevel, requireDeveloper, isDeveloper } from './auth.js'
 import { roleLevel, ROLE_LEVELS } from './roles.js'
 
@@ -68,6 +69,17 @@ for (const org of listOrgs()) {
     const r = freezePastMonthsOnce(org.id)
     if (r.frozen.length) console.log(`[matrix] ${org.name}: зафиксированы цены прошлых месяцев: ${r.frozen.join(', ')}`)
   } catch (e) { console.error('[matrix] не удалось зафиксировать прошлые месяцы', e) }
+}
+// Одноразово: привязки компаний iiko к поставщикам матрицы по колонке «Названия компаний как в iiko» (fillSupplierLinks.js)
+for (const org of listOrgs()) {
+  try {
+    const r = fillSupplierLinksOnce(org.id)
+    if (r) {
+      const n = r.byPoint + r.byNet + r.fixed
+      console.log(`[links] ${org.name}: записано привязок компаний из матрицы: ${n} (точка ${r.byPoint}, другие вкладки ${r.byNet}, вместо устаревших ${r.fixed})`)
+      if (n) editsDb.logAudit(org.id, { email: 'система', category: CAT.EDITS, action: 'Записал компании iiko из матрицы', details: `${n} привязок по колонке «Названия компаний как в iiko»` })
+    }
+  } catch (e) { console.error('[links] не удалось записать привязки компаний из матрицы', e) }
 }
 }
 bootstrap()
@@ -430,7 +442,7 @@ app.put('/api/settings', requireAuth, requireDeveloper, (req, res) => {
   const incoming = { ...req.body }
   for (const f of SECRET_FIELDS) if (incoming[f] === '********') delete incoming[f]
   // эти поля меняются только своими действиями (Точки сети, ручной режим, миграции) — устаревшая форма в браузере не должна их затирать
-  for (const f of ['enabledRestaurants', 'manualLinks', 'manualFreeze', 'matrixKeysV2', 'matrixHistoryFrozen']) delete incoming[f]
+  for (const f of ['enabledRestaurants', 'manualLinks', 'manualFreeze', 'matrixKeysV2', 'matrixHistoryFrozen', 'supplierLinksFromMatrix']) delete incoming[f]
   const before = getSettings(req.auth.orgId)
   const next = saveSettings(req.auth.orgId, incoming)
   armSchedule(req.auth.orgId)

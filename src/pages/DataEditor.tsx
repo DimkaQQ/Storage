@@ -549,9 +549,6 @@ export default function DataEditor() {
     return list
   }, [matrixSuppliers, needle, sFilter, changeIdx]) // eslint-disable-line react-hooks/exhaustive-deps
   // компании из закупок iiko — подсказки для поля (при выбранной точке сначала те, что покупали в ней)
-  const [addKey, setAddKey] = useState(0)
-  const [addingFor, setAddingFor] = useState<string | null>(null) // строка, где открыто поле «+ ещё»
-  useEffect(() => setAddingFor(null), [tab, editorRestaurant])
   const iikoCompanyOptions = useMemo(() => {
     const here = new Set(editorRestaurant ? rows.filter((r) => r.restaurant === editorRestaurant).map((r) => r.supplier) : [])
     return [...new Set(suppliersBase.map((x) => x.name))]
@@ -560,10 +557,10 @@ export default function DataEditor() {
   }, [suppliersBase, rows, editorRestaurant])
   // привязать компанию iiko к поставщику матрицы — во всех точках строки (или только в выбранной). Одна компания в одной точке —
   // один поставщик: если в какой-то точке она уже привязана к ДРУГОМУ поставщику, спрашиваем, заменить ли там привязку
-  const linkCompany = (s: MatrixSupplier, rawIn: string) => {
+  // replaceRaw — компания, которую выбранная заменяет в поле (её привязки этого поставщика снимаются тем же действием)
+  const linkCompany = (s: MatrixSupplier, rawIn: string, replaceRaw?: string) => {
     const raw = rawIn.trim()
     if (!raw) return
-    setAddKey((n) => n + 1) // поле «Добавить компанию» очищается после выбора
     const elsewhere: { rest: string; canon: string }[] = []
     const items: { key: string; value: SupplierLink }[] = []
     for (const r of s.rests) {
@@ -584,79 +581,14 @@ export default function DataEditor() {
     const stale = Object.entries(edits.supplierLinks)
       .filter(([k, l]) => l && norm(l.rawSupplier) === norm(raw) && keep.some((it) => linkRestNorm(l) === it.key.split('::')[0] && k !== it.key))
       .map(([k]) => ({ key: k, value: null as SupplierLink | null }))
-    if (keep.length) setSupplierLinks([...stale, ...keep])
+    // старое написание снимаем только в тех точках, где новое действительно записывается
+    const keptRests = new Set(keep.map((it) => it.key.split('::')[0]))
+    const replaced = replaceRaw && norm(replaceRaw) !== norm(raw) ? s.links.filter((l) => norm(l.raw) === norm(replaceRaw) && keptRests.has(l.restNorm)).map((l) => ({ key: l.key, value: null as SupplierLink | null })) : []
+    if (keep.length) setSupplierLinks([...replaced, ...stale, ...keep])
+    setFieldRev((n) => n + 1) // поле перерисовывается по факту записанного (отменили — снова старое значение)
   }
-  // «Подставить компании из матрицы»: компании iiko, которые матрица САМА называет для поставщика (колонка D «Названия компаний как в
-  // iiko» — `supplierAlias` вида «точка::компания iiko → поставщик»), и только те, что реально покупались в этой точке (закупки всех
-  // загруженных месяцев). Сначала — запись D этой же точки; нет её — та же компания в колонке D других вкладок, если она там указывает
-  // ровно на одного поставщика и он есть в матрице этой точки. Уже записанные привязки не трогаем (кроме «мёртвых» — поставщика больше
-  // нет в матрице этой точки). По товарам НЕ угадываем: закупка у не того поставщика стала бы «По матрице». Всё попадает в
-  // несохранённые изменения — человек смотрит и жмёт «Сохранить».
-  const [fillNote, setFillNote] = useState('')
-  useEffect(() => setFillNote(''), [editorRestaurant])
-  useEffect(() => { if (!catalogDirty) setFillNote('') }, [catalogDirty])
-  const fillFromMatrix = async () => {
-    if (!allPeriodsLoaded) { window.alert('Подождите, пока загрузятся закупки всех месяцев, и нажмите снова.'); return }
-    // ТЕКУЩАЯ общая матрица (последнее «Обновить матрицу»), а не объединение со старыми снимками: колонку D, которую в таблице уже
-    // исправили, и убранных поставщиков не считаем тем, что «матрица называет»
-    const fresh = await fetchMatching().catch(() => null)
-    if (!fresh?.supplierAlias) { window.alert('Не удалось загрузить текущую матрицу — попробуйте ещё раз.'); return }
-    const m = fresh as MatchingTable
-    const disp = new Map<string, string>()
-    for (const v of Object.values(m.supplierAlias)) disp.set(norm(v), v)
-    const inMatrix = new Map<string, Set<string>>() // точка матрицы → поставщики
-    for (const k of Object.keys(m.supplierOrder ?? {})) {
-      const [r, c] = k.split('::')
-      if (!inMatrix.has(r)) inMatrix.set(r, new Set())
-      inMatrix.get(r)!.add(c)
-    }
-    const net = new Map<string, Set<string>>() // компания iiko → поставщики, к которым её относит колонка D на любых вкладках
-    for (const [k, v] of Object.entries(m.supplierAlias)) {
-      const raw = k.split('::').slice(1).join('::')
-      if (raw === norm(v)) continue // запись «поставщик → он же» — не колонка D
-      if (!net.has(raw)) net.set(raw, new Set())
-      net.get(raw)!.add(norm(v))
-    }
-    const current = new Map<string, SupplierLink[]>() // все привязки «точка + компания» (точка — как применяет withSupplierLinks)
-    for (const l of Object.values(edits.supplierLinks)) if (l) { const k = `${linkRestNorm(l)}::${norm(l.rawSupplier)}`; current.set(k, [...(current.get(k) ?? []), l]) }
-    const seen = new Set<string>()
-    const items: { key: string; value: SupplierLink | null }[] = []
-    let byPoint = 0, byNet = 0, fixed = 0
-    for (const r of rows) {
-      if (r.unit == null || !r.supplier) continue
-      if (editorRestaurant && r.restaurant !== editorRestaurant) continue
-      const R = norm(matchRestaurant(edits, r.restaurant))
-      const key = `${R}::${norm(r.supplier)}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      const here = inMatrix.get(R)
-      if (!here) continue
-      let canon: string | null = null, fromPoint = false
-      const d = m.supplierAlias[key]
-      // запись этой точки решает сама: и колонка D, и случай, когда компания в iiko называется ровно как поставщик этой вкладки
-      if (d) { if (here.has(norm(d))) { canon = norm(d); fromPoint = true } }
-      else {
-        // другие вкладки — только если по всей матрице колонка D относит компанию к ОДНОМУ поставщику (и он есть в этой точке)
-        const c = [...(net.get(norm(r.supplier)) ?? [])]
-        if (c.length === 1 && here.has(c[0])) canon = c[0]
-      }
-      if (!canon) continue
-      const cur = current.get(key) ?? []
-      if (cur.some((l) => here.has(norm(l.canon)))) continue // есть действующая привязка — не трогаем
-      // «мёртвые» привязки этой точки и компании (поставщика больше нет в матрице) снимаем
-      for (const [k, l] of Object.entries(edits.supplierLinks)) if (l && k !== key && linkRestNorm(l) === R && norm(l.rawSupplier) === norm(r.supplier)) items.push({ key: k, value: null })
-      items.push({ key, value: { restaurant: restaurantDisplayByNorm.get(R) ?? r.restaurant, rawSupplier: r.supplier, canon: disp.get(canon) ?? canon } })
-      if (cur.length) fixed++; else if (fromPoint) byPoint++; else byNet++
-    }
-    if (!items.length) { setFillNote('Новых компаний из матрицы не нашлось — всё, что матрица называет и что реально покупалось, уже записано.'); return }
-    setSupplierLinks(items)
-    setSFilter('changed'); setLimit(60)
-    setFillNote(`Подставлено ${fmt(byPoint + byNet + fixed)}: по колонке «Названия компаний как в iiko» этой точки — ${fmt(byPoint)}, той же компании на других вкладках — ${fmt(byNet)}${fixed ? `, вместо устаревших привязок — ${fmt(fixed)}` : ''}. Проверьте список и нажмите «Сохранить» внизу (или «Отменить всё»).`)
-  }
-  const unlinkCompany = (s: MatrixSupplier, raw: string) => {
-    const items = s.links.filter((l) => norm(l.raw) === norm(raw)).map((l) => ({ key: l.key, value: null }))
-    if (items.length) setSupplierLinks(items)
-  }
+  const [fieldRev, setFieldRev] = useState(0)
+  const [addingFor, setAddingFor] = useState<string | null>(null) // строка, где открыто поле «ещё одно написание»
 
 
   // Значения для чек-листов «Ресторан», «Название» и «Фасовка» — как в
@@ -854,7 +786,7 @@ export default function DataEditor() {
         {/* вкладки · точка · фильтр · поиск — всегда одна строка, точка — постоянной ширины и на одном месте на всех вкладках */}
         <div className="mb-3 flex flex-nowrap items-center gap-2">
             <div className="flex shrink-0 gap-1 rounded-lg bg-ink-800/70 p-1">
-              <button onClick={() => { setTab('suppliers'); setLimit(60) }} className={`btn h-8 whitespace-nowrap px-3 text-xs ${tab === 'suppliers' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Поставщики ({fmt(matrixSuppliers.length)})</button>
+              <button onClick={() => { setTab('suppliers'); setLimit(60) }} className={`btn h-8 whitespace-nowrap px-3 text-xs ${tab === 'suppliers' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Компании ({fmt(matrixSuppliers.length)})</button>
               <button onClick={() => { setTab('products'); setLimit(60) }} className={`btn h-8 whitespace-nowrap px-3 text-xs ${tab === 'products' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Товары ({fmt(productsInScope.length)})</button>
               <button onClick={() => { setTab('venues'); setLimit(60) }} className={`btn h-8 whitespace-nowrap px-3 text-xs ${tab === 'venues' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Точки ({fmt(venuesInScope.length)})</button>
             </div>
@@ -932,8 +864,8 @@ export default function DataEditor() {
           <div className="mb-3 flex flex-wrap items-center gap-2">
             {([
               ['all', `Все (${fmt(productsInScope.length)})`, pFilter === 'all', () => setPFilter('all')],
-              ['named', `Записано название из iiko (${fmt(productNamed)})`, pFilter === 'named', () => setPFilter('named')],
-              ['noname', `Не записано (${fmt(productsInScope.length - productNamed)})`, pFilter === 'noname', () => setPFilter('noname')],
+              ['named', `Записаны (${fmt(productNamed)})`, pFilter === 'named', () => setPFilter('named')],
+              ['noname', `Не записаны (${fmt(productsInScope.length - productNamed)})`, pFilter === 'noname', () => setPFilter('noname')],
               ['changed', `Изменённые (${fmt(productsInScope.filter((r) => changeIdx.tgt.has(rowTargetKey(r))).length)})`, pFilter === 'changed', () => setPFilter('changed')],
             ] as [string, string, boolean, () => void][]).map(([id, label, on, go]) => (
               <button key={id} onClick={() => { go(); setLimit(60) }}
@@ -947,8 +879,8 @@ export default function DataEditor() {
           <div className="mb-3 flex flex-wrap gap-2">
             {([
               ['all', `Все (${fmt(supplierCounts.all)})`],
-              ['linked', `Записана компания из iiko (${fmt(supplierCounts.all - supplierCounts.nolink)})`],
-              ['nolink', `Не записана (${fmt(supplierCounts.nolink)})`],
+              ['linked', `Записаны (${fmt(supplierCounts.all - supplierCounts.nolink)})`],
+              ['nolink', `Не записаны (${fmt(supplierCounts.nolink)})`],
               ['changed', `Изменённые (${fmt(matrixSuppliers.filter((x) => supplierChanged(x).length > 0).length)})`],
             ] as [SupplierFilter, string][]).map(([id, label]) => (
               <button
@@ -959,21 +891,6 @@ export default function DataEditor() {
                 {label}
               </button>
             ))}
-            {!readOnly && (
-              <button
-                onClick={() => void fillFromMatrix()}
-                title="Подставить компании из iiko, которые названы в матрице (колонка «Названия компаний как в iiko») и реально покупались в точке. Уже записанное не меняется. Сохраняется кнопкой «Сохранить» внизу."
-                className="chip ml-auto border-brand-500/40 bg-brand-500/10 text-brand-300 hover:bg-brand-500/20"
-              >
-                Подставить компании из матрицы{editorRestaurant ? ` · ${editorRestaurant}` : ''}
-              </button>
-            )}
-          </div>
-        )}
-        {tab === 'suppliers' && fillNote && (
-          <div className="mb-3 flex items-start justify-between gap-3 rounded-lg border border-brand-500/30 bg-brand-500/[0.06] px-3 py-2 text-xs text-fg-300">
-            <span>{fillNote}</span>
-            <button onClick={() => setFillNote('')} className="shrink-0 text-fg-500 hover:text-fg-200" title="Скрыть">×</button>
           </div>
         )}
 
@@ -989,7 +906,7 @@ export default function DataEditor() {
               {tab === 'suppliers' ? (
                 <tr>
                   <th className="th w-[40%]">Поставщик из матрицы <InfoTip text="Все поставщики из матрицы (Google-таблицы). Новый поставщик в таблице появится здесь после «Обновить матрицу»." /></th>
-                  <th className="th w-[60%]">Компания из iiko <InfoTip text="Как этот поставщик называется в закупках iiko. Выберите из списка — привязка запишется во все точки, где поставщик есть в матрице (или только в выбранную точку). × — отвязать. Сохраняется кнопкой «Сохранить» внизу." /></th>
+                  <th className="th w-[60%]">Компания из iiko <InfoTip text="Как этот поставщик называется в закупках iiko. Выберите из списка — привязка запишется во все точки, где поставщик есть в матрице (или только в выбранную точку). Очистить поле — отвязать; «+N» — привязано ещё несколько написаний. Сохраняется кнопкой «Сохранить» внизу." /></th>
                 </tr>
               ) : tab === 'products' ? (
                 <tr>
@@ -1032,40 +949,43 @@ export default function DataEditor() {
                             </a>
                           </span>
                         </td>
-                        <td className="td overflow-hidden">
-                          {raws.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {raws.map((r) => (
-                                <span key={r} className="chip max-w-full gap-1 border-ink-600 bg-ink-800/60 text-[11px] text-fg-200">
-                                  <span className="truncate" title={r}>{r}</span>
-                                  {!readOnly && (
-                                    <button onClick={() => unlinkCompany(s, r)} className="shrink-0 text-fg-500 hover:text-bad" title="Отвязать эту компанию из iiko">×</button>
-                                  )}
-                                </span>
-                              ))}
-                              {!readOnly && addingFor !== s.key && (
-                                <button onClick={() => { setAddingFor(s.key); setTimeout(() => (document.querySelector(`[data-add="${CSS.escape(s.key)}"] input`) as HTMLInputElement | null)?.focus(), 0) }} className="text-[11px] text-brand-300 hover:text-brand-200" title="Привязать ещё одно написание из iiko">+ ещё</button>
-                              )}
-                            </div>
-                          )}
-                          {!readOnly && (raws.length === 0 || addingFor === s.key) && (
-                            <div
-                              data-add={s.key}
-                              className={raws.length ? 'mt-1.5' : ''}
-                              onKeyDown={(e) => { if (e.key === 'Escape') setAddingFor(null) }}
-                              onBlur={(e) => { const v = (e.target as HTMLInputElement).value; if (!v && raws.length) setTimeout(() => setAddingFor((k) => (k === s.key ? null : k)), 150) }}
-                            >
+                        <td className="td">
+                          {/* одно поле, как у товаров: выбрать компанию из iiko, сменить на другую, очистить — отвязать */}
+                          <div className="flex items-center gap-1.5">
+                            <ProductLabelSuggest
+                              key={`${s.key}:${raws[0] ?? ''}:${fieldRev}`}
+                              value={raws[0] ?? ''}
+                              suggestions={iikoCompanyOptions}
+                              placeholder="Выберите компанию из iiko"
+                              matchOnly
+                              onCommit={(v) => {
+                                const next = v.trim()
+                                if (!next) { const items = s.links.map((l) => ({ key: l.key, value: null })); if (items.length) setSupplierLinks(items); setFieldRev((n) => n + 1) } // очистили — отвязать все написания
+                                else linkCompany(s, next, raws[0])
+                              }}
+                            />
+                            {raws.length > 1 && (
+                              <HoverTip text={`Ещё привязаны другие написания: ${raws.slice(1).join(', ')}`}>
+                                <span className="chip shrink-0 border-transparent bg-ink-700 text-[10px] text-fg-400">+{raws.length - 1}</span>
+                              </HoverTip>
+                            )}
+                            {!readOnly && raws.length > 0 && addingFor !== s.key && (
+                              <button onClick={() => setAddingFor(s.key)} className="shrink-0 rounded-md px-1.5 text-sm text-brand-300 hover:bg-brand-500/10" title="Добавить ещё одно написание этой компании из iiko (если в накладных она записана по-разному)">+</button>
+                            )}
+                          </div>
+                          {!readOnly && addingFor === s.key && (
+                            <div className="mt-1.5 flex items-center gap-1.5" onKeyDown={(e) => { if (e.key === 'Escape') setAddingFor(null) }}>
                               <ProductLabelSuggest
-                                key={`add-${addKey}`}
+                                key={`add:${s.key}:${fieldRev}`}
                                 value=""
                                 suggestions={iikoCompanyOptions}
-                                placeholder="Выберите компанию из iiko"
+                                placeholder="Ещё одно написание из iiko"
                                 matchOnly
-                                onCommit={(v) => { if (v.trim()) { linkCompany(s, v.trim()); setAddingFor(null) } }}
+                                onCommit={(v) => { if (v.trim()) linkCompany(s, v.trim()); setAddingFor(null) }}
                               />
+                              <button onClick={() => setAddingFor(null)} className="shrink-0 text-fg-500 hover:text-fg-200" title="Закрыть">×</button>
                             </div>
                           )}
-                          {readOnly && raws.length === 0 && <span className="text-xs text-fg-500">—</span>}
                           <ChangedMark refs={sChanges} />
                         </td>
                       </tr>

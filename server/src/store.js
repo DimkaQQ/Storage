@@ -11,6 +11,7 @@ const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', 'data')
 const SEED_DIR = join(__dirname, '..', 'seed')
 
 if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true })
+export const dataDirPath = () => DATA_DIR
 
 // Файл существует, но не парсится — это НЕ "данных пока нет" (пустой массив/
 // объект), а испорченный файл (например, процесс упал посреди записи до
