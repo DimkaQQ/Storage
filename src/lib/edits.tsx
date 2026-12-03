@@ -194,9 +194,30 @@ function describeCatalogChanges(baseline: CatalogFields, current: CatalogFields)
     const was = baseline.productLinks[k], next = current.productLinks[k], l = next ?? was
     out.push({ id: `pl:${k}`, group: 'Товары', title: l ? `${l.restaurant} · ${l.rawProduct}` : 'Товар', before: linkTarget(was) || (was ? 'отвязан' : 'без привязки'), after: linkTarget(next) || (next ? 'отвязан' : 'без привязки'), refs: [{ field: 'productLinks', key: k }], targets: linkTargets(k, was, next) })
   }
+  // Одно действие в «Компаниях» (выбрали компанию у поставщика) пишет привязку в КАЖДУЮ точку, где поставщик есть в матрице, и
+  // снимает прежнюю — это десятки ключей. Человеку это одно изменение: группируем по поставщику матрицы.
+  const bySup = new Map<string, { canon: string; keys: string[]; before: Set<string>; after: Set<string>; rests: Set<string>; targets: Set<string> }>()
   for (const k of diffKeys(baseline.supplierLinks, current.supplierLinks)) {
     const was = baseline.supplierLinks[k], next = current.supplierLinks[k], l = next ?? was
-    out.push({ id: `sl:${k}`, group: 'Компании', title: l ? `Компания «${l.rawSupplier}» · ${l.restaurant}` : `Компания ${k}`, before: was ? `→ «${was.canon}»` : 'без привязки', after: next ? `→ «${next.canon}»` : 'без привязки', refs: [{ field: 'supplierLinks', key: k }], targets: [...new Set([was, next].filter((x): x is SupplierLink => !!x).map((x) => `sup:${nrm(x.canon)}`))] })
+    const canon = l?.canon ?? k
+    const g = bySup.get(nrm(canon)) ?? { canon, keys: [], before: new Set<string>(), after: new Set<string>(), rests: new Set<string>(), targets: new Set<string>() }
+    g.keys.push(k)
+    if (was && nrm(was.canon) === nrm(canon)) g.before.add(was.rawSupplier)
+    if (next && nrm(next.canon) === nrm(canon)) g.after.add(next.rawSupplier)
+    if (l?.restaurant) g.rests.add(l.restaurant)
+    for (const x of [was, next]) if (x) g.targets.add(`sup:${nrm(x.canon)}`)
+    bySup.set(nrm(canon), g)
+    // компанию перевели от поставщика A к B — у A она пропадает: показываем и это (строка у A, отмена — та же запись)
+    if (was && next && nrm(was.canon) !== nrm(next.canon)) {
+      const a = bySup.get(nrm(was.canon)) ?? { canon: was.canon, keys: [], before: new Set<string>(), after: new Set<string>(), rests: new Set<string>(), targets: new Set<string>() }
+      a.keys.push(k); a.before.add(was.rawSupplier); if (was.restaurant) a.rests.add(was.restaurant); a.targets.add(`sup:${nrm(was.canon)}`)
+      bySup.set(nrm(was.canon), a)
+    }
+  }
+  for (const [n, g] of bySup) {
+    const list = (xs: Set<string>) => (xs.size ? [...xs].map((x) => `«${x}»`).join(', ') : 'без компании')
+    const where = g.rests.size === 1 ? ` · ${[...g.rests][0]}` : g.rests.size > 1 ? ` · точек: ${g.rests.size}` : ''
+    out.push({ id: `sl:${n}`, group: 'Компании', title: `Поставщик «${g.canon}»${where}`, before: list(g.before), after: list(g.after), refs: g.keys.map((key) => ({ field: 'supplierLinks' as const, key })), targets: [...g.targets] })
   }
   return out
 }
