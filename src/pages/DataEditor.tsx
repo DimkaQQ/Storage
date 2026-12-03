@@ -1,19 +1,18 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, anySupplierAlias, supplierAliasFor, isExcludedPair } from '../lib/data'
+import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth, levelOf, can } from '../lib/auth'
 import { fetchPeriods, fetchDataset } from '../lib/api'
-import { rankSimilar } from '../lib/fuzzy'
 import { Section, InfoTip, Checkbox } from '../components/ui'
 import { EditableText } from '../components/EditableCell'
 import ProductLabelSuggest from '../components/ProductLabelSuggest'
 import HoverName from '../components/HoverName'
-import { ISearch, IFilter, IChevron, IReset, IStore, IDatabase, IPin, ICheck, IAlert } from '../components/icons'
+import { ISearch, IFilter, IChevron, IStore, IDatabase, IPin, ICheck, IAlert } from '../components/icons'
 import { UnsavedBar, ChangesDialog } from '../components/UnsavedChanges'
 
 type Tab = 'suppliers' | 'products' | 'venues'
-type SupplierFilter = 'all' | 'new' | 'changed'
+type SupplierFilter = 'all' | 'nolink' | 'changed'
 
 /**
  * Мгновенная подсказка по наведению (портал, та же механика, что у InfoTip/
@@ -60,8 +59,8 @@ function HoverTip({ text, children }: { text: string; children: ReactNode }) {
 
 export default function DataEditor() {
   const {
-    edits, rows, renameSupplier, setVenue,
-    acknowledgeSupplier, unacknowledgeSupplier, setProductLink, setProductLinks, pendingProductLinks, stageProductLink,
+    edits, rows, setVenue,
+    setProductLink, setProductLinks,
     suppliers: suppliersBase, restaurants, matching: matchingBase, setSupplierLinks, manualMode, enableManualMode, status,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,
   } = useEdits()
@@ -71,28 +70,16 @@ export default function DataEditor() {
   // для пометки «изменено · отменить» прямо в строке и для фильтра «Изменённые»
   const [reviewOpen, setReviewOpen] = useState(false)
   const changeIdx = useMemo(() => {
-    const sup = new Map<string, CatalogChange[]>(), ven = new Map<string, CatalogChange[]>(), unm = new Map<string, CatalogChange[]>(), tgt = new Map<string, CatalogChange[]>()
+    const ven = new Map<string, CatalogChange[]>(), tgt = new Map<string, CatalogChange[]>()
     const add = (m: Map<string, CatalogChange[]>, k: string, c: CatalogChange) => { const a = m.get(k) ?? []; if (!a.includes(c)) a.push(c); m.set(k, a) }
     for (const c of catalogChanges) {
       for (const r of c.refs) {
-        if (r.field === 'supplierRenames' || r.field === 'acknowledgedSuppliers') add(sup, norm(r.key), c)
-        else if (r.field === 'supplierLinks') add(sup, r.key.split('::').slice(1).join('::'), c)
-        else if (r.field === 'venueOverrides' || r.field === 'newVenues') add(ven, r.key, c)
-        else add(unm, r.key, c)
+        if (r.field === 'venueOverrides' || r.field === 'newVenues') add(ven, r.key, c)
       }
       for (const t of c.targets ?? []) add(tgt, t, c)
     }
-    return { sup, ven, unm, tgt }
+    return { ven, tgt }
   }, [catalogChanges])
-  // правки компании; при выбранной точке — только привязки этой точки (иначе «отменить» задело бы и другие точки)
-  const supplierChanged = (name: string): CatalogChange['refs'] => {
-    const pre = editorRestaurant ? `${norm(matchRestaurant(edits, editorRestaurant))}::` : ''
-    return (changeIdx.sup.get(norm(name)) ?? []).flatMap((c) => c.refs).filter((r) =>
-      r.field === 'supplierLinks' ? r.key.split('::').slice(1).join('::') === norm(name) && (!pre || r.key.startsWith(pre))
-        : (r.field === 'supplierRenames' || r.field === 'acknowledgedSuppliers') && norm(r.key) === norm(name))
-  }
-  // правки одной строки «Закупки нет в матрице» — только её ключ (массовая правка на сотни привязок целиком не откатывается)
-  const unmatchedChanged = (key: string): CatalogChange['refs'] => (changeIdx.unm.get(key) ?? []).flatMap((c) => c.refs).filter((r) => r.key === key)
   const rowTargetKey = (r: { restaurantNorm: string; supplierNorm: string; productSegment: string }) => `${r.restaurantNorm}::${r.supplierNorm}::${r.productSegment}`
   // «изменено · отменить» — отменяет только несохранённые изменения этой строки
   const ChangedMark = ({ refs }: { refs: CatalogChange['refs'] }) => refs.length ? (
@@ -112,24 +99,10 @@ export default function DataEditor() {
   // из-за чего вкладки Астаны и подписи вкладок из таблицы в Справочниках не появлялись
   const realMatching = matchingBase
   const [tab, setTab] = useState<Tab>('suppliers')
-  // Товары — не вкладка по умолчанию (открывается Компании), а расчёт
-  // "уже известных названий за все периоды" (см. otherPeriodsRows ниже) —
-  // самая дорогая часть Справочников; не считаем её, пока реально не
-  // открыли Товары, чтобы заход на Справочники не платил эту цену просто
-  // так. once true — остаётся true, дальше кэш живёт независимо от того,
-  // переключаются ли обратно на другие вкладки.
-  const [productsVisited, setProductsVisited] = useState(tab === 'products')
-  useEffect(() => { if (tab === 'products') setProductsVisited(true) }, [tab])
   const [q, setQ] = useState('')
   const [limit, setLimit] = useState(60)
   const [sFilter, setSFilter] = useState<SupplierFilter>('all')
-  // Выбор точки — верхнеуровневый фильтр, общий для Компаний и Товаров (в
-  // т.ч. «Нет в матрице»), не только для Товаров, как было раньше. Пусто —
-  // вся сеть, как и было. При выборе точки список Компаний показывает
-  // только тех, кто реально привозит что-то именно в неё (со своим счётом
-  // позиций), а клик по компании переключает на Товары с поиском по этой
-  // же компании — так видно сразу и что она везёт в эту точку, и что из
-  // этого «нет в матрице» именно здесь.
+  // Выбор точки — фильтр, общий для Поставщиков и Товаров. Пусто — вся сеть.
   const [editorRestaurant, setEditorRestaurant] = useState('')
 
   // Фильтр Товаров (значок слева от строки поиска). Название и Фасовка — оба
@@ -138,11 +111,6 @@ export default function DataEditor() {
   // секция (открыта максимум одна), а то чек-листы сами по себе длинные и
   // раздували бы панель целиком.
   const [filterOpen, setFilterOpen] = useState(false)
-  // «Нет в матрице» свёрнута по умолчанию — список может быть длинным
-  // (десятки закупок), а внимания требует не постоянно, только когда
-  // реально нужно кого-то привязать.
-  const [unmatchedOpen, setUnmatchedOpen] = useState(false)
-  // «Без названия в iiko» — тоже свёрнута по умолчанию, по тем же причинам.
   const [noNameOnly, setNoNameOnly] = useState(false)  // «Без названия в iiko» — показать только строки с пустой колонкой E
   const [pChangedOnly, setPChangedOnly] = useState(false) // Товары: только строки с несохранёнными изменениями
   const [filterSection, setFilterSection] = useState<'restaurant' | 'name' | 'pack' | null>(null)
@@ -158,41 +126,6 @@ export default function DataEditor() {
   }, [])
 
   const needle = q.trim().toLowerCase()
-
-  // Компании для ОДНОЙ выбранной точки (см. editorRestaurant) — suppliersBase
-  // (из parseDataset) считает позиции по всей сети сразу, без разбивки по
-  // ресторану; здесь считаем заново из уже готовых `rows`, у каждой из
-  // которых есть свой restaurant. null — ничего не выбрано, работаем как
-  // раньше, по всей сети (suppliersBase).
-  const suppliersForRestaurant = useMemo(() => {
-    if (!editorRestaurant) return null
-    const map = new Map<string, { name: string; count: number; isNew: boolean }>()
-    for (const r of rows) {
-      if (r.unit == null || r.restaurant !== editorRestaurant) continue
-      const s = map.get(r.supplier) ?? { name: r.supplier, count: 0, isNew: anySupplierAlias(matching, r.supplier) == null }
-      s.count++
-      map.set(r.supplier, s)
-    }
-    return [...map.values()]
-  }, [rows, editorRestaurant, matching])
-  const suppliersBaseEffective = suppliersForRestaurant ?? suppliersBase
-
-  // «Нет в справочнике» — учитываем ручную правку: отметили «это новый
-  // поставщик» — строка больше не считается нерешённой.
-  const isUnresolved = (name: string) =>
-    !anySupplierAlias(matching, name) && !edits.acknowledgedSuppliers[name]
-
-  const supplierCounts = useMemo(() => ({
-    all: suppliersBaseEffective.length,
-    new: suppliersBaseEffective.filter((s) => isUnresolved(s.name)).length,
-  }), [suppliersBaseEffective, edits.acknowledgedSuppliers, matching])
-
-  const suppliers = useMemo(() => {
-    let list = needle ? suppliersBaseEffective.filter((s) => s.name.toLowerCase().includes(needle)) : suppliersBaseEffective
-    if (sFilter === 'new') list = list.filter((s) => isUnresolved(s.name))
-    if (sFilter === 'changed') list = list.filter((s) => supplierChanged(s.name).length > 0)
-    return list
-  }, [needle, edits.acknowledgedSuppliers, sFilter, suppliersBaseEffective, matching, changeIdx, editorRestaurant, edits.venueOverrides])
 
   // norm(каноническое название поставщика) -> отображаемое написание — то же
   // сопоставление, что строит computeRows в data.ts, нужно здесь отдельно
@@ -293,79 +226,6 @@ export default function DataEditor() {
     return result
   }, [matching, restaurantDisplayByNorm, supplierDisplayByNorm])
 
-  // «Настоящие» строки матрицы — НЕ зависят от тестового режима "без
-  // матрицы" (там `matching` подменяется на пустую, и основной список
-  // Товаров искусственно пустеет — так и задумано). Но подсказки для
-  // привязки в «Нет в матрице» должны продолжать предлагать реально
-  // известные товары даже тогда — тот же принцип, что и у остальных
-  // автопоисков в этом файле (см. комментарий у realMatching в начале).
-  const realMatrixRows = useMemo(() => {
-    if (!productsVisited) return [] // нужно только для подсказок в Товарах — не считаем, пока вкладку не открыли
-    const m = scopedMatching(realMatching, linkTargets(edits))
-    const packBrokenDownPairKeys = new Set(
-      Object.keys(m.planPairsByPack).map((k) => k.split('::').slice(0, 3).join('::')),
-    )
-    const result: { restaurant: string; supplierNorm: string; supplier: string; productSegment: string; matrixLabel: string }[] = []
-    const push = (key: string, restaurantNorm: string, supplierNorm: string, productSegment: string) => {
-      const restaurant = restaurantDisplayByNorm.get(restaurantNorm)
-      if (!restaurant) return
-      result.push({
-        restaurant, supplierNorm, supplier: supplierDisplayByNorm.get(supplierNorm) ?? supplierNorm,
-        productSegment, matrixLabel: m.productLabels[key] ?? capitalize(productSegment),
-      })
-    }
-    for (const key of Object.keys(m.planPairsByPack)) {
-      const [restaurantNorm, supplierNorm, productSegment] = key.split('::')
-      push(key, restaurantNorm, supplierNorm, productSegment)
-    }
-    for (const key of Object.keys(m.planPairs)) {
-      if (packBrokenDownPairKeys.has(key)) continue
-      const [restaurantNorm, supplierNorm, productSegment] = key.split('::')
-      push(key, restaurantNorm, supplierNorm, productSegment)
-    }
-    return result
-  }, [productsVisited, realMatching, restaurantDisplayByNorm, supplierDisplayByNorm])
-
-  // Варианты для назначения "нет в матрице -> товар из матрицы" — не
-  // ограничиваем поставщиком: иногда закупка реально записана не за той
-  // компанией (перепутали при вводе в iiko, или правда купили не у того,
-  // кого назначили) — привязка сама по себе безопасна и в этом случае:
-  // supplierCanon для сопоставления всегда берётся из САМОЙ закупки, не
-  // из выбранной подсказки, так что если выбранный товар в матрице на
-  // самом деле числится за другим поставщиком, после привязки это
-  // корректно всплывёт как «заказ не по матрице», а не тихо подменится.
-  // Один и тот же поставщик+товар нередко прайсован сразу у нескольких
-  // ресторанов (лист «Сырьё F» — общий на всех) — при наведении на
-  // подсказку показываем не только поставщика, но и для каких точек он
-  // прайсован, чтобы сразу было видно, найдётся ли цена именно для
-  // текущего ресторана, или только у других.
-  const restaurantsByTarget = useMemo(() => {
-    const map = new Map<string, Set<string>>()
-    for (const row of realMatrixRows) {
-      const key = `${row.supplierNorm}::${row.productSegment}`
-      const set = map.get(key) ?? new Set<string>()
-      set.add(row.restaurant)
-      map.set(key, set)
-    }
-    return map
-  }, [realMatrixRows])
-  const allMatrixProductOptions = useMemo(() => {
-    const seen = new Map<string, { label: string; targetProduct: string; supplierName: string }>()
-    for (const row of realMatrixRows) {
-      const dedupeKey = `${row.supplierNorm}::${row.productSegment}`
-      if (seen.has(dedupeKey)) continue
-      seen.set(dedupeKey, { label: row.matrixLabel, targetProduct: row.productSegment, supplierName: row.supplier })
-    }
-    // Поставщик дописывается всегда, не только когда текст товара реально
-    // задвоен (подтверждено явно человеком) — он подсказывает, какая это
-    // компания, даже когда названия у разных поставщиков просто ПОХОЖИ
-    // (не идентичны, но легко перепутать на вид), а не только когда они
-    // буквально совпадают — раньше в этом случае подсказка ничем не
-    // отличалась от обычной, хотя разница ровно в поставщике.
-    return [...seen.values()]
-      .map((o) => ({ label: `${o.label} — ${o.supplierName}`, targetProduct: o.targetProduct }))
-      .sort((a, b) => a.label.localeCompare(b.label))
-  }, [realMatrixRows])
 
   // «Уже известные» названия из iiko — не только из просматриваемого
   // прямо сейчас периода, а из ВСЕХ периодов, что вообще есть в
@@ -383,8 +243,7 @@ export default function DataEditor() {
   // синхронной работы за раз, и это и было причиной подвисания вкладки.
   // Дубликаты с "живыми" `rows` за текущий период (см. allKnownRows ниже)
   // не страшны — productRaw у них одинаковый вне зависимости от edits, а
-  // Set/Map ниже и так дедуплицируют по значению. Не считаем вовсе, пока
-  // не открыли Товары (см. productsVisited) — эта нужна только там.
+  // Set/Map ниже и так дедуплицируют по значению.
   // раньше сюда добавлялись вшитые демо-периоды; программа больше не несёт чужих данных — известны строки только текущего периода
   const allKnownRows = rows
 
@@ -617,78 +476,106 @@ export default function DataEditor() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [switching])
 
-  // «Нет в матрице» — закупки этого периода, для которых ни прямое
-  // совпадение текста, ни привязка не нашли ни строки в матрице вообще
-  // (см. Row.status в data.ts). Отдельная секция: это либо реально новый
-  // товар (предстоит завести в самой Google-таблице), либо просто
-  // разошедшееся написание — тогда достаточно привязать эту закупку к уже
-  // существующему товару из матрицы прямо здесь.
-  interface UnmatchedRow {
-    key: string; restaurant: string; supplier: string; supplierNorm: string; product: string; pack: string | null; count: number; note: string | null
-  }
-  // Раньше эта секция вообще не учитывала ни поиск, ни фильтр по ресторану
-  // с Товаров (подтверждено человеком явно, что это мешает) — теперь оба
-  // применяются: editorRestaurant (верхнеуровневый выбор точки) и needle
-  // (тот же поиск, что и у Товаров) сужают список точно так же, как сами
-  // Товары.
-  // все закупки «нет в матрице» точки (без поиска) — для плитки «Требует внимания»; поиск — отдельно ниже
-  const unmatchedAll = useMemo(() => {
-    const groups = new Map<string, UnmatchedRow>()
-    const hay = new Map<string, string>()
-    for (const r of rows) {
-      if (r.unit == null || r.status !== 'nomatrix') continue
-      if (editorRestaurant && r.restaurant !== editorRestaurant) continue
-      const supplierCanon = supplierAliasFor(matching, matchRestaurant(edits, r.restaurant), r.supplier) ?? r.supplier
-      // И сырое название (как в iiko), и каноническое (как в матрице) —
-      // переход "Товары →" из Компаний передаёт сюда каноническое, а сам
-      // человек может искать и тем и другим текстом.
-      const supplierNorm = norm(supplierCanon)
-      const key = `${norm(matchRestaurant(edits, r.restaurant))}::${supplierNorm}::${norm(r.productRaw)}::${r.pack ? normPack(r.pack) : ''}`
-      let g = groups.get(key)
-      // note — та же подсказка, что resolveRowPlan уже готовит (у поставщика
-      // есть цена по другой фасовке, но она не совпала) — объясняет, ПОЧЕМУ
-      // не сошлось, а не просто "не сошлось". Раньше рядом ещё были кнопки
-      // "похоже, это она" (угадывание по клику) — убрали: голая фасовка
-      // ("кг" без уточнения) у товара-ассортимента ничего не говорит о
-      // конкретном вкусе, и однажды подтверждённая привязка применялась бы
-      // ко всем будущим закупкам с тем же текстом, даже если там на самом
-      // деле другой вкус — слишком рискованно угадывать одним кликом.
-      if (!g) {
-        g = { key, restaurant: r.restaurant, supplier: r.supplier, supplierNorm, product: r.productRaw, pack: r.pack, count: 0, note: r.note }
-        groups.set(key, g)
-      }
-      g.count++
-      hay.set(key, `${hay.get(key) ?? ''}\n${r.restaurant}\n${r.supplier}\n${supplierCanon}\n${r.productRaw}\n${r.pack || ''}`.toLowerCase())
-    }
-    return { list: [...groups.values()], hay }
-  }, [rows, matching, editorRestaurant, edits.venueOverrides])
-  const unmatchedRows = useMemo(() => needle ? unmatchedAll.list.filter((g) => (unmatchedAll.hay.get(g.key) ?? '').includes(needle)) : unmatchedAll.list, [unmatchedAll, needle])
-
   // Строки матрицы без названия в iiko (столбец E пуст) теперь живут в общем списке Товаров
   // с пустым полем «Название из iiko» (MatrixRow.noName) — человек сам вписывает название.
   const noNameCount = useMemo(() => matrixRows.filter((r) => r.noName && (!editorRestaurant || r.restaurant === editorRestaurant)).length, [matrixRows, editorRestaurant])
 
-  // Черновик, не применяется к rows сразу (см. Ctx.pendingProductLinks) —
-  // строка остаётся в «Нет в матрице», пока не нажата общая «Сохранить»
-  // (подтверждено явно: раньше привязка срабатывала мгновенно, строка
-  // тут же пропадала из вида, и было не разобрать, то ли правда сохранилось,
-  // то ли нет — теперь поле сразу показывает выбор, а список обновляется
-  // только по кнопке).
-  const stageUnmatchedLink = (u: UnmatchedRow, targetProduct: string | undefined) => {
-    const pack = u.pack ? normPack(u.pack) : ''
-    const key = u.key
-    if (!targetProduct) { stageProductLink(key, null); return }
-    // link.supplier — то же каноническое написание, что кладёт
-    // commitMatrixIikoName (row.supplier = supplierDisplayByNorm...), не
-    // сырое u.supplier (как было: iiko-поставщик "ИП Иванов..." вместо
-    // канона "Ромашка") — linkedRawNameByTarget (обратный индекс для снятия
-    // старой привязки при переименовании на вкладке Товары) ищет именно по
-    // канону через row.supplierNorm, а норм(сырого названия) с ним не
-    // совпадёт никогда — привязка, заведённая отсюда, просто не находилась
-    // бы и оставалась бы висеть в edits.productLinks навсегда.
-    const supplier = supplierDisplayByNorm.get(u.supplierNorm) ?? u.supplier
-    stageProductLink(key, { targetProduct, supplier, rawProduct: u.product, pack, restaurant: u.restaurant })
+  // «Компании» ОТ МАТРИЦЫ (3.12.2026, решение заказчика): строка — поставщик из матрицы (новый поставщик в таблице появляется здесь
+  // сам после «Обновить матрицу»), рядом — какие компании из iiko ему соответствуют. Привязки те же, что и раньше (edits.supplierLinks,
+  // ключ «вкладка матрицы::компания iiko»), просто смотрим на них со стороны матрицы. Выбрана точка — только её вкладка.
+  interface MatrixSupplier {
+    key: string; canon: string
+    rests: { norm: string; name: string }[]          // точки, где поставщик есть в матрице
+    links: { raw: string; key: string; restNorm: string }[]
+    missing: string[]                                  // точки (названия), где у него ещё нет ни одной компании из iiko
   }
+  // точка привязки — как её применяет withSupplierLinks (по названию точки и её «Вкладке матрицы»), а не из сохранённого ключа
+  const linkRestNorm = (l: SupplierLink) => norm(matchRestaurant(edits, l.restaurant))
+  const matrixSuppliers = useMemo(() => {
+    // прямо по ключам матрицы (а не по строкам «Товаров», где часть строк скрыта): поставщик виден, даже если все его строки без
+    // названия из iiko или исключены из сверки
+    const m = scopedMatching(matching, linkTargets(edits))
+    const pairs = new Set<string>()
+    for (const k of [...Object.keys(m.planPairs), ...Object.keys(m.planPairsByPack), ...Object.keys(m.noPriceExact), ...Object.keys(m.supplierOrder ?? {})]) {
+      const [r, sup] = k.split('::')
+      if (r && sup) pairs.add(`${r}::${sup}`)
+    }
+    const map = new Map<string, MatrixSupplier>()
+    for (const pk of pairs) {
+      const [restaurantNorm, supplierNorm] = pk.split('::')
+      const restaurant = restaurantDisplayByNorm.get(restaurantNorm)
+      if (!restaurant) continue // точка вне охвата приложения
+      if (editorRestaurant && restaurant !== editorRestaurant) continue
+      let s = map.get(supplierNorm)
+      if (!s) { s = { key: supplierNorm, canon: supplierDisplayByNorm.get(supplierNorm) ?? capitalize(supplierNorm), rests: [], links: [], missing: [] }; map.set(supplierNorm, s) }
+      if (!s.rests.some((x) => x.norm === restaurantNorm)) s.rests.push({ norm: restaurantNorm, name: restaurant })
+    }
+    for (const [key, l] of Object.entries(edits.supplierLinks)) {
+      if (!l) continue
+      const restNorm = linkRestNorm(l)
+      const s = map.get(norm(l.canon))
+      if (s && s.rests.some((x) => x.norm === restNorm)) s.links.push({ raw: l.rawSupplier, key, restNorm })
+    }
+    for (const s of map.values()) {
+      s.rests.sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+      s.missing = s.rests.filter((r) => !s.links.some((l) => l.restNorm === r.norm)).map((r) => r.name)
+    }
+    return [...map.values()].sort((a, b) => a.canon.localeCompare(b.canon, 'ru'))
+  }, [matching, edits.supplierLinks, edits.venueOverrides, edits.productLinks, restaurantDisplayByNorm, supplierDisplayByNorm, editorRestaurant]) // eslint-disable-line react-hooks/exhaustive-deps
+  // несохранённые правки привязок этого поставщика матрицы (по названию канона в описании правки, targets «sup:…»)
+  const supplierChanged = (s: MatrixSupplier): CatalogChange['refs'] => {
+    const pre = s.rests.map((x) => `${x.norm}::`)
+    return (changeIdx.tgt.get(`sup:${s.key}`) ?? []).flatMap((c) => c.refs).filter((r) => r.field === 'supplierLinks' && pre.some((p) => r.key.startsWith(p)))
+  }
+  // «без компании из iiko» — хотя бы в одной точке, где поставщик есть в матрице, ещё нет привязанной компании
+  const supplierCounts = useMemo(() => ({ all: matrixSuppliers.length, nolink: matrixSuppliers.filter((s) => s.missing.length > 0).length }), [matrixSuppliers])
+  const suppliers = useMemo(() => {
+    let list = needle ? matrixSuppliers.filter((s) => s.canon.toLowerCase().includes(needle) || s.links.some((l) => l.raw.toLowerCase().includes(needle))) : matrixSuppliers
+    if (sFilter === 'nolink') list = list.filter((s) => s.missing.length > 0)
+    if (sFilter === 'changed') list = list.filter((s) => supplierChanged(s).length > 0)
+    return list
+  }, [matrixSuppliers, needle, sFilter, changeIdx]) // eslint-disable-line react-hooks/exhaustive-deps
+  // компании из закупок iiko — подсказки для поля (при выбранной точке сначала те, что покупали в ней)
+  const [addKey, setAddKey] = useState(0)
+  const iikoCompanyOptions = useMemo(() => {
+    const here = new Set(editorRestaurant ? rows.filter((r) => r.restaurant === editorRestaurant).map((r) => r.supplier) : [])
+    return [...new Set(suppliersBase.map((x) => x.name))]
+      .sort((a, b) => Number(here.has(b)) - Number(here.has(a)) || a.localeCompare(b, 'ru'))
+      .map((label) => ({ label }))
+  }, [suppliersBase, rows, editorRestaurant])
+  // привязать компанию iiko к поставщику матрицы — во всех точках строки (или только в выбранной). Одна компания в одной точке —
+  // один поставщик: если в какой-то точке она уже привязана к ДРУГОМУ поставщику, спрашиваем, заменить ли там привязку
+  const linkCompany = (s: MatrixSupplier, rawIn: string) => {
+    const raw = rawIn.trim()
+    if (!raw) return
+    setAddKey((n) => n + 1) // поле «Добавить компанию» очищается после выбора
+    const elsewhere: { rest: string; canon: string }[] = []
+    const items: { key: string; value: SupplierLink }[] = []
+    for (const r of s.rests) {
+      const prev = Object.values(edits.supplierLinks).find((l) => l && norm(l.rawSupplier) === norm(raw) && linkRestNorm(l) === r.norm)
+      if (prev && norm(prev.canon) !== s.key) elsewhere.push({ rest: r.name, canon: prev.canon })
+      items.push({ key: `${r.norm}::${norm(raw)}`, value: { restaurant: r.name, rawSupplier: raw, canon: s.canon } })
+    }
+    let keep = items
+    if (elsewhere.length) {
+      const list = elsewhere.map((e) => `• ${e.rest}: «${e.canon}»`).join('\n')
+      const replace = window.confirm(`«${raw}» уже привязана к другому поставщику:\n${list}\n\nОК — заменить на «${s.canon}» и там. Отмена — привязать только в остальных точках.`)
+      if (!replace) {
+        const skip = new Set(elsewhere.map((e) => e.rest))
+        keep = items.filter((it) => !skip.has(it.value.restaurant))
+      }
+    }
+    // в той же точке у прежней привязки мог быть другой ключ (точку перепривязали к другой вкладке) — снимаем его, чтобы не было двух
+    const stale = Object.entries(edits.supplierLinks)
+      .filter(([k, l]) => l && norm(l.rawSupplier) === norm(raw) && keep.some((it) => linkRestNorm(l) === it.key.split('::')[0] && k !== it.key))
+      .map(([k]) => ({ key: k, value: null as SupplierLink | null }))
+    if (keep.length) setSupplierLinks([...stale, ...keep])
+  }
+  const unlinkCompany = (s: MatrixSupplier, raw: string) => {
+    const items = s.links.filter((l) => norm(l.raw) === norm(raw)).map((l) => ({ key: l.key, value: null }))
+    if (items.length) setSupplierLinks(items)
+  }
+
 
   // Значения для чек-листов «Ресторан», «Название» и «Фасовка» — как в
   // Google Sheets, список всех встречающихся значений (независимо от того,
@@ -726,57 +613,6 @@ export default function DataEditor() {
 
   const activeFilterDims = (excludedRestaurant.size ? 1 : 0) + (excludedName.size ? 1 : 0) + (excludedPack.size ? 1 : 0)
   const resetAllFilters = () => { setExcludedRestaurant(new Set()); setExcludedName(new Set()); setExcludedPack(new Set()) }
-
-  // Компании без справочника (potentially typos of an existing поставщик,
-  // а не реально новый) — предупреждаем, но ничего не делаем автоматически:
-  // "Объединить" убрали сознательно, тут только подсказка "проверьте matrix".
-  const canonicalSupplierNames = useMemo(() => [...new Set(Object.values(realMatching.supplierAlias))], [realMatching])
-  // Раньше это была обычная функция, вызываемая по два раза за строку (один
-  // раз на проверку "есть ли подсказка", второй — чтобы её напечатать) и
-  // пересчитывающая rankSimilar по всему справочнику заново при каждом
-  // рендере DataEditor — даже когда ни список поставщиков, ни справочник не
-  // менялись. Считаем один раз на видимую страницу и только для строк, где
-  // подсказка реально показывается (нет канона, поставщик не подтверждён).
-  const duplicateByName = useMemo(() => {
-    const map = new Map<string, string | null>()
-    for (const s of suppliers.slice(0, limit)) {
-      if (anySupplierAlias(matching, s.name)) continue
-      if (edits.acknowledgedSuppliers[s.name] === true) continue
-      const top = rankSimilar(s.name, canonicalSupplierNames, (x) => x, 0.45)[0]
-      map.set(s.name, top?.item ?? null)
-    }
-    return map
-  }, [suppliers, limit, matching, edits.acknowledgedSuppliers, canonicalSupplierNames])
-  // Автопоиск при переименовании — все уже известные названия (из матрицы
-  // + уже введённые вручную правки), чтобы не плодить разные написания
-  // одного и того же поставщика/товара: набрали "ази" — нашли "Азик Трейд",
-  // даже если он уже был переименован кем-то другим, а не только в матрице.
-  // Название компании из матрицы в поле «Компании»: если выбран поставщик из матрицы — это РУЧНАЯ ПРИВЯЗКА
-  // (хранится в программе, не зависит от колонки D таблицы) для каждой точки, где компанию покупали и где этот
-  // поставщик есть в матрице; пустое поле снимает ручные привязки; любой другой текст — как раньше, только подпись.
-  const commitSupplierName = (raw: string, v: string) => {
-    const value = v.trim()
-    const canonical = canonicalSupplierNames.find((c) => c === value)
-    const rests = new Set(allKnownRows.filter((r) => r.supplier === raw && (!editorRestaurant || r.restaurant === editorRestaurant)).map((r) => r.restaurant))
-    const items: { key: string; value: SupplierLink | null }[] = []
-    let linked = 0
-    for (const rest of rests) {
-      const restNorm = norm(matchRestaurant(edits, rest))
-      const key = `${restNorm}::${norm(raw)}`
-      if (canonical && matching.supplierOrder?.[`${restNorm}::${norm(canonical)}`] !== undefined) {
-        items.push({ key, value: { restaurant: rest, rawSupplier: raw, canon: canonical } }); linked++
-      } else if (edits.supplierLinks[key]) items.push({ key, value: null }) // старая привязка там, где нового поставщика нет в матрице, или пустое/иное значение — снимаем
-    }
-    if (items.length > 0) setSupplierLinks(items)
-    if (canonical && linked === 0) window.alert(`«${canonical}» не найден в матрице ни у одной точки, где покупали «${raw}» — сохранено только как подпись.`)
-    else if (canonical && linked < rests.size) window.alert(`Привязано в ${linked} из ${rests.size} точек: в остальных такого поставщика нет в матрице.`)
-    renameSupplier(raw, canonical && linked > 0 ? '' : v)
-  }
-
-  const supplierNameSuggestions = useMemo(
-    () => [...new Set([...canonicalSupplierNames, ...Object.values(edits.supplierRenames)])].sort((a, b) => a.localeCompare(b)).map((label) => ({ label })),
-    [canonicalSupplierNames, edits.supplierRenames],
-  )
 
   const venues = useMemo(
     () => (needle ? restaurants.filter((r) => r.name.toLowerCase().includes(needle) || (r.alias ?? '').toLowerCase().includes(needle) || r.city.toLowerCase().includes(needle)) : restaurants),
@@ -830,14 +666,13 @@ export default function DataEditor() {
         {/* Что требует внимания — плитки ведут на нужную вкладку с уже включённым фильтром */}
         {(() => {
           const tiles = [
-            { n: supplierCounts.new, title: 'Компании нет в справочнике', hint: 'Есть приход в iiko, но нет поставщика в матрице', go: () => { setTab('suppliers'); setSFilter('new'); setQ(''); setLimit(60) } },
-            { n: unmatchedAll.list.length, title: 'Закупки нет в матрице', hint: 'привязать к товару матрицы', go: () => { setTab('products'); setUnmatchedOpen(true); setQ(''); setLimit(60) } },
-            { n: noNameCount, title: 'Строки матрицы без названия из iiko', hint: 'вписать, как товар называется в iiko', go: () => { setTab('products'); setUnmatchedOpen(false); setNoNameOnly(true); setPChangedOnly(false); setQ(''); setLimit(60) } },
+            { n: supplierCounts.nolink, title: 'Поставщики матрицы без компании из iiko', hint: 'выбрать, как этот поставщик называется в iiko', go: () => { setTab('suppliers'); setSFilter('nolink'); setQ(''); setLimit(60) } },
+            { n: noNameCount, title: 'Товары матрицы без названия из iiko', hint: 'вписать, как товар называется в iiko', go: () => { setTab('products'); setNoNameOnly(true); setPChangedOnly(false); setQ(''); setLimit(60) } },
           ].filter((t) => t.n > 0)
           return tiles.length ? (
             <div className="mb-4">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-fg-400"><IAlert width={13} height={13} className="text-warn" /> Требует внимания{editorRestaurant ? ` · ${editorRestaurant}` : ''}</div>
-              <div className="grid gap-2 sm:grid-cols-3">
+              <div className="grid gap-2 sm:grid-cols-2">
                 {tiles.map((t) => (
                   <button key={t.title} onClick={t.go} className="group rounded-xl border border-ink-700 bg-ink-900/40 px-3 py-2.5 text-left transition-colors hover:border-warn/40 hover:bg-warn/[0.05]">
                     <div className="flex items-baseline justify-between gap-2">
@@ -850,14 +685,14 @@ export default function DataEditor() {
               </div>
             </div>
           ) : (
-            <div className="mb-4 flex items-center gap-2 rounded-xl border border-good/20 bg-good/[0.05] px-3 py-2 text-sm text-good"><ICheck width={14} height={14} /> Всё разобрано: все компании и закупки привязаны{editorRestaurant ? ` в «${editorRestaurant}»` : ''}</div>
+            <div className="mb-4 flex items-center gap-2 rounded-xl border border-good/20 bg-good/[0.05] px-3 py-2 text-sm text-good"><ICheck width={14} height={14} /> Всё разобрано: у всех поставщиков и товаров матрицы есть название из iiko{editorRestaurant ? ` в «${editorRestaurant}»` : ''}</div>
           )
         })()}
         {/* вкладки · точка · фильтр · поиск — одна строка */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex gap-1 rounded-lg bg-ink-800/70 p-1">
-              <button onClick={() => { setTab('suppliers'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'suppliers' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Компании ({fmt(suppliersBaseEffective.length)})</button>
+              <button onClick={() => { setTab('suppliers'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'suppliers' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Поставщики ({fmt(matrixSuppliers.length)})</button>
               <button onClick={() => { setTab('products'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'products' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Товары ({fmt(matrixRows.length)})</button>
               <button onClick={() => { setTab('venues'); setLimit(60) }} className={`btn h-8 px-3 text-xs ${tab === 'venues' ? 'bg-ink-700 text-fg-50' : 'text-fg-400'}`}>Точки ({fmt(restaurants.length)})</button>
             </div>
@@ -923,7 +758,7 @@ export default function DataEditor() {
               <input
                 value={q}
                 onChange={(e) => { setQ(e.target.value); setLimit(60) }}
-                placeholder={tab === 'products' ? 'Поиск товара, поставщика, ресторана или фасовки…' : tab === 'suppliers' ? 'Поиск компании…' : 'Поиск точки или города…'}
+                placeholder={tab === 'products' ? 'Поиск товара, поставщика, ресторана или фасовки…' : tab === 'suppliers' ? 'Поиск поставщика или компании…' : 'Поиск точки или города…'}
                 className="h-10 w-full rounded-lg border border-ink-600 bg-ink-900/60 pl-9 pr-3 text-sm text-fg-100 placeholder:text-fg-600 focus:border-brand-500 focus:outline-none"
               />
             </div>
@@ -931,107 +766,6 @@ export default function DataEditor() {
         </div>
 
 
-
-        {tab === 'products' && unmatchedRows.length > 0 && (
-          <div className="mb-4 overflow-hidden rounded-xl border border-purple/30 bg-purple/[0.04]">
-            <button
-              onClick={() => setUnmatchedOpen((v) => !v)}
-              className="flex w-full items-center gap-1.5 border-b border-purple/20 px-3 py-2 text-left"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-purple" />
-              <span className="text-xs font-medium text-purple">Закупки нет в матрице ({fmt(unmatchedRows.length)})</span>
-              <InfoTip text="Закупки, для которых нет строки в матрице ни по названию, ни по привязке. Если у iiko просто другое написание — выберите товар матрицы справа. Если это новый товар — его нужно завести в самой Google-таблице." align="left" />
-              <IChevron width={13} height={13} className={`ml-auto shrink-0 text-purple/70 transition-transform duration-150 ${unmatchedOpen ? 'rotate-90' : ''}`} />
-            </button>
-            {unmatchedOpen && (
-            <div className="max-h-[50vh] overflow-auto">
-              <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
-              <table className="w-full table-fixed">
-                <thead className="sticky top-0 z-10 bg-ink-850">
-                  <tr>
-                    <th className="th w-[14%]">Ресторан</th>
-                    <th className="th w-[18%]">Поставщик</th>
-                    <th className="th w-[24%]">Название (iiko)</th>
-                    <th className="th w-[12%]">Фасовка</th>
-                    <th className="th w-[8%] text-right">Раз</th>
-                    <th className="th w-[24%]">Название из матрицы</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {unmatchedRows.map((u) => {
-                    const options = allMatrixProductOptions
-                    // Обычно после успешной привязки строка сама пропадает из
-                    // этого списка (статус перестаёт быть «нет в матрице») —
-                    // поле стартует пустым. Но если привязка уже стоит, а
-                    // статус всё равно не сошёлся (например, разошлась ещё и
-                    // фасовка) — не молчим об этом пустым полем, показываем,
-                    // что уже назначено.
-                    // Черновик (см. stageUnmatchedLink/pendingProductLinks)
-                    // побеждает над уже применённой привязкой, если он есть —
-                    // именно он показывает, что реально сейчас стоит в поле,
-                    // пока не нажата «Сохранить». has() отличает "явно снят"
-                    // (Map хранит null) от "вообще не трогали" (ключа нет).
-                    const hasPending = pendingProductLinks.has(u.key)
-                    const pendingLink = pendingProductLinks.get(u.key)
-                    const storedLink = edits.productLinks[u.key]
-                    const currentLink = hasPending ? pendingLink : (storedLink && storedLink.targetProduct ? storedLink : undefined)  // отвязка (пустой target) — не привязка
-                    const currentLabel = currentLink
-                      ? (options.find((o) => o.targetProduct === norm(currentLink.targetProduct))?.label ?? currentLink.targetProduct)
-                      : ''
-                    // Привязали, но строка всё равно осталась тут (а не
-                    // пропала из списка) — значит, для ЭТОГО ресторана в
-                    // матрице всё равно нет цены на выбранный товар, хотя
-                    // сам товар+поставщик в Сырьё F есть (просто прайсован
-                    // для других точек). Отдельно от «этого товара вообще
-                    // нет в матрице» — тут не молчим, а прямо говорим, для
-                    // каких точек цена есть.
-                    const pricedFor = currentLink ? restaurantsByTarget.get(`${u.supplierNorm}::${norm(currentLink.targetProduct)}`) : null
-                    const notPricedHere = currentLink && !pricedFor?.has(u.restaurant)
-                    return (
-                      <tr key={u.key} className="row-hover hover:bg-ink-800/40">
-                        <td className="td relative overflow-hidden text-xs text-fg-400">{changedBar(unmatchedChanged(u.key).length > 0)}<HoverName text={u.restaurant} /></td>
-                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={u.supplier} lines={2} /></td>
-                        <td className="td overflow-hidden text-fg-100"><HoverName text={u.product} lines={2} /></td>
-                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={u.pack || '—'} /></td>
-                        <td className="td text-right tabnum text-fg-500">{fmt(u.count)}</td>
-                        <td className="td">
-                          <ProductLabelSuggest
-                            value={currentLabel}
-                            suggestions={options}
-                            // matchOnly — тут можно только указать на
-                            // существующий товар матрицы, а не вписать новый
-                            // текст; см. комментарий у пропса в
-                            // ProductLabelSuggest.
-                            matchOnly
-                            onCommit={(v) => {
-                              // Пустое поле — явно снимаем привязку. Любой
-                              // другой текст сюда долетает уже только как
-                              // точное совпадение с подсказкой (matchOnly).
-                              if (!v) { stageUnmatchedLink(u, undefined); return }
-                              const picked = options.find((o) => o.label === v)
-                              if (picked) stageUnmatchedLink(u, picked.targetProduct)
-                            }}
-                          />
-                          <ChangedMark refs={unmatchedChanged(u.key)} />
-                          {notPricedHere && (
-                            <div className="mt-1 text-[11px] text-fg-500">
-                              В матрице есть у: {[...(pricedFor ?? [])].join(', ') || '—'} — но не у «{u.restaurant}».
-                            </div>
-                          )}
-                          {!currentLink && u.note && (
-                            <div className="mt-1 text-[11px] text-fg-500">{u.note}</div>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-              </fieldset>
-            </div>
-            )}
-          </div>
-        )}
 
         {tab === 'products' && (
           <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -1051,8 +785,8 @@ export default function DataEditor() {
           <div className="mb-3 flex flex-wrap gap-2">
             {([
               ['all', `Все (${fmt(supplierCounts.all)})`],
-              ['new', `Нет в справочнике (${fmt(supplierCounts.new)})`],
-              ['changed', `Изменённые (${fmt(suppliersBaseEffective.filter((x) => supplierChanged(x.name).length > 0).length)})`],
+              ['nolink', `Без компании из iiko (${fmt(supplierCounts.nolink)})`],
+              ['changed', `Изменённые (${fmt(matrixSuppliers.filter((x) => supplierChanged(x).length > 0).length)})`],
             ] as [SupplierFilter, string][]).map(([id, label]) => (
               <button
                 key={id}
@@ -1076,10 +810,9 @@ export default function DataEditor() {
             <thead className="sticky top-0 z-10 bg-ink-850">
               {tab === 'suppliers' ? (
                 <tr>
-                  <th className="th w-[42%]">Название (iiko)</th>
-                  <th className="th w-[28%]">Название из матрицы <InfoTip text="Название компании, обычно как в матрице — можно поправить вручную, например переименовать ИП. Влияет только на подпись, не на сопоставление. «Нет в справочнике» — этой компании нет в матрице ни под каким известным написанием; если это действительно новый поставщик — нажмите «Подтвердить»." /></th>
-                  <th className="th w-[12%] text-right">Позиций</th>
-                  <th className="th w-[18%] text-center">Действие</th>
+                  <th className="th w-[34%]">Поставщик из матрицы <InfoTip text="Все поставщики из матрицы (Google-таблицы) — список строится по матрице, а не по закупкам. Новый поставщик в таблице появится здесь после «Обновить матрицу»." /></th>
+                  <th className="th w-[48%]">Компании из iiko <InfoTip text="Как этот поставщик называется в закупках iiko. Выберите название из списка — закупки под ним будут считаться закупками этого поставщика во всех точках, где он есть в матрице. Можно привязать несколько написаний; × — отвязать (сохраняется кнопкой «Сохранить» внизу)." /></th>
+                  <th className="th w-[18%] text-right">Точек</th>
                 </tr>
               ) : tab === 'products' ? (
                 <tr>
@@ -1100,70 +833,54 @@ export default function DataEditor() {
             </thead>
             <tbody>
               {tab === 'suppliers'
-                ? (shown as typeof suppliersBase).map((s) => {
-                    const canon = anySupplierAlias(matching, s.name)
-                    const acknowledged = edits.acknowledgedSuppliers[s.name] === true
-                    const supplierRename = edits.supplierRenames[s.name]
-                    const duplicate = duplicateByName.get(s.name)
-                    const sChanges = supplierChanged(s.name)
+                ? (shown as MatrixSupplier[]).map((s) => {
+                    const sChanges = supplierChanged(s)
+                    const raws = [...new Map(s.links.map((l) => [norm(l.raw), l.raw])).values()]
                     return (
-                      <tr key={s.name} className="row-hover hover:bg-ink-800/40">
-                        <td className="td relative overflow-hidden text-fg-400">
+                      <tr key={s.key} className="row-hover hover:bg-ink-800/40">
+                        <td className="td relative overflow-hidden">
                           {changedBar(sChanges.length > 0)}
                           <span className="flex min-w-0 items-center gap-2">
-                            <IStore width={14} height={14} className="shrink-0 text-fg-600" /><HoverName text={s.name} lines={2} />
-                            {editorRestaurant && (
-                              // ссылка, а не <button>: это только переход, он должен работать и в «только просмотр» (fieldset disabled гасит кнопки)
-                              <a
-                                href="#" role="button"
-                                onClick={(e) => { e.preventDefault(); setTab('products'); setQ(supplierAliasFor(matching, matchRestaurant(edits, editorRestaurant), s.name) ?? s.name); setLimit(60); setUnmatchedOpen(true) }}
-                                title={`Товары и «нет в матрице» этой компании в «${editorRestaurant}»`}
-                                className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-brand-300 hover:bg-brand-500/10"
-                              >
-                                Товары →
-                              </a>
-                            )}
+                            <IStore width={14} height={14} className="shrink-0 text-fg-600" /><HoverName text={s.canon} lines={2} className="font-medium text-fg-100" />
+                            {/* ссылка, а не <button>: переход должен работать и в «только просмотр» (fieldset disabled гасит кнопки) */}
+                            <a
+                              href="#" role="button"
+                              onClick={(e) => { e.preventDefault(); setTab('products'); setQ(s.canon); setLimit(60) }}
+                              title="Товары этого поставщика в матрице"
+                              className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-brand-300 hover:bg-brand-500/10"
+                            >
+                              Товары →
+                            </a>
                           </span>
                         </td>
                         <td className="td overflow-hidden">
-                          <div className="flex items-center gap-1.5">
-                            <ProductLabelSuggest
-                              value={supplierRename ?? canon ?? ''}
-                              suggestions={supplierNameSuggestions}
-                              onCommit={(v) => commitSupplierName(s.name, v)}
-                              className={supplierRename ? undefined : canon ? 'text-good' : undefined}
-                            />
-                            {supplierRename && <span className="chip shrink-0 border-transparent bg-brand-500/10 text-[10px] text-brand-300">правка</span>}
-                          </div>
-                          {!canon && (
-                            acknowledged ? (
-                              <span className="chip mt-1 w-fit border-transparent bg-ink-700 text-[11px] text-fg-400">новый поставщик</span>
-                            ) : (
-                              <div className="mt-1 flex min-w-0 flex-col gap-0.5">
-                                <span className="chip w-fit border-transparent bg-warn/10 text-[11px] text-warn">нет в справочнике</span>
-                                {duplicate && (
-                                  <span className="flex items-center gap-1 text-[11px] text-fg-500">
-                                    похоже на «{duplicate}»?
-                                    <InfoTip text="Это не точное совпадение, а похожее по написанию название, уже занесённое в справочник — возможно, это тот же поставщик, просто иначе записанный в iiko (опечатка, сокращение). Перед «Подтвердить» стоит свериться с матрицей." align="left" />
-                                  </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {raws.map((r) => (
+                              <span key={r} className="chip max-w-full gap-1 border-transparent bg-good/10 text-[11px] text-good">
+                                <span className="truncate" title={r}>{r}</span>
+                                {!readOnly && (
+                                  <button onClick={() => unlinkCompany(s, r)} className="shrink-0 text-fg-500 hover:text-bad" title="Отвязать эту компанию из iiko">×</button>
                                 )}
-                              </div>
-                            )
+                              </span>
+                            ))}
+                            {raws.length === 0 ? <span className="chip border-transparent bg-warn/10 text-[11px] text-warn">нет компании из iiko</span>
+                              : s.missing.length > 0 && <span className="chip border-transparent bg-warn/10 text-[11px] text-warn" title={`Нет привязанной компании из iiko в: ${s.missing.join(', ')}`}>не привязано в {s.missing.length} из {s.rests.length} точек</span>}
+                          </div>
+                          {!readOnly && (
+                            <div className="mt-1">
+                              <ProductLabelSuggest
+                                key={`add-${addKey}`}
+                                value=""
+                                suggestions={iikoCompanyOptions}
+                                placeholder="Добавить компанию из iiko"
+                                matchOnly
+                                onCommit={(v) => { if (v.trim()) linkCompany(s, v.trim()) }}
+                              />
+                            </div>
                           )}
+                          <ChangedMark refs={sChanges} />
                         </td>
-                        <td className="td text-right tabnum text-fg-400">{fmt(s.count)}</td>
-                        <td className="td text-center">
-                          {acknowledged ? (
-                            <button onClick={() => unacknowledgeSupplier(s.name)} className="btn mx-auto border border-bad/40 bg-bad/10 px-2 py-1 text-xs text-bad hover:bg-bad/20" title="Вернуть — снова считать нерешённым, показывать в «Нет в справочнике»">
-                              <IReset width={13} height={13} /> Вернуть
-                            </button>
-                          ) : !canon ? (
-                            <button onClick={() => acknowledgeSupplier(s.name)} className="btn mx-auto border border-ink-600 bg-ink-800/70 px-2 py-1 text-xs text-fg-300 hover:border-good/50 hover:text-good" title="Отметить: это действительно новый поставщик (сохраняется кнопкой «Сохранить» внизу)">
-                              <ICheck width={12} height={12} /> Подтвердить
-                            </button>
-                          ) : null}
-                          <div><ChangedMark refs={sChanges} /></div>
-                        </td>
+                        <td className="td text-right tabnum text-fg-400" title={s.rests.map((r) => r.name).join(', ')}>{fmt(s.rests.length)}</td>
                       </tr>
                     )
                   })
@@ -1284,7 +1001,7 @@ export default function DataEditor() {
           {shown.length === 0 && (
             <div className="py-12 text-center text-sm text-fg-500">
               {q ? <>Ничего не найдено по «{q}». <button onClick={() => setQ('')} className="text-brand-300 hover:text-brand-200">Сбросить поиск</button></>
-                : tab === 'suppliers' && sFilter === 'new' ? 'Все компании разобраны: в справочнике есть каждая.'
+                : tab === 'suppliers' && sFilter === 'nolink' ? 'У всех поставщиков матрицы есть компания из iiko.'
                 : (tab === 'suppliers' && sFilter === 'changed') || (tab === 'products' && pChangedOnly) ? 'Несохранённых изменений здесь нет.'
                 : tab === 'products' && noNameOnly ? 'У всех строк матрицы есть название из iiko.'
                 : editorRestaurant ? `У «${editorRestaurant}» здесь пока ничего нет.` : 'Здесь пока пусто: закупки появятся после «Обновить» в Проверке цен, матрица — после «Обновить матрицу» в «Сохранении матрицы».'}

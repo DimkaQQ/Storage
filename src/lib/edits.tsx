@@ -196,7 +196,7 @@ function describeCatalogChanges(baseline: CatalogFields, current: CatalogFields)
   }
   for (const k of diffKeys(baseline.supplierLinks, current.supplierLinks)) {
     const was = baseline.supplierLinks[k], next = current.supplierLinks[k], l = next ?? was
-    out.push({ id: `sl:${k}`, group: 'Компании', title: l ? `Компания «${l.rawSupplier}» · ${l.restaurant}` : `Компания ${k}`, before: was ? `→ «${was.canon}»` : 'без привязки', after: next ? `→ «${next.canon}»` : 'без привязки', refs: [{ field: 'supplierLinks', key: k }] })
+    out.push({ id: `sl:${k}`, group: 'Компании', title: l ? `Компания «${l.rawSupplier}» · ${l.restaurant}` : `Компания ${k}`, before: was ? `→ «${was.canon}»` : 'без привязки', after: next ? `→ «${next.canon}»` : 'без привязки', refs: [{ field: 'supplierLinks', key: k }], targets: [...new Set([was, next].filter((x): x is SupplierLink => !!x).map((x) => `sup:${nrm(x.canon)}`))] })
   }
   return out
 }
