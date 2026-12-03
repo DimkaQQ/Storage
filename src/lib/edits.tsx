@@ -229,6 +229,7 @@ interface Ctx {
   suppliers: SupplierAgg[]
   /** Справочники: true — все списки строятся по закупкам ВСЕХ загруженных месяцев (месяц там не выбирается), false — как обычно по открытому месяцу. */
   setAllPeriods: (on: boolean) => void
+  allPeriodsLoaded: boolean  // закупки всех месяцев уже загружены (до этого — только открытый месяц)
   products: ProductAgg[]
   // backend sync
   backendOnline: boolean
@@ -465,6 +466,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   const [datasetPartial, setDatasetPartial] = useState<{ skippedItems: number; noDayItems?: number; monthsWithoutDays: string[] } | null>(null)
   const loadSeq = useRef(0) // ответ на устаревший запрос (быстро переключили период) не должен перезаписать свежий
   const allPeriodsRef = useRef(false) // Справочники открыты: вместо открытого месяца грузим закупки всех месяцев
+  const [allPeriodsLoaded, setAllPeriodsLoaded] = useState(false) // в провайдере уже закупки ВСЕХ месяцев (Справочники)
   const periodParsedRef = useRef<Parsed | null>(null) // последний набор по ОТКРЫТОМУ месяцу — возвращаем сразу при выходе из Справочников
   const loadData = useCallback(async (period: string) => {
     const seq = ++loadSeq.current
@@ -473,10 +475,12 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     setDatasetPartial(data?.partial && (data.partial.skippedItems || data.partial.noDayItems) ? data.partial : null)
     if (data && data.restaurants) { const ps = parseDataset(data); if (!allPeriodsRef.current) periodParsedRef.current = ps; setParsed(ps); setBackendOnline(true) }
     else setParsed(parseDataset(bundledDataset(period)))
+    setAllPeriodsLoaded(allPeriodsRef.current && !!data?.restaurants)
   }, [])
   const setAllPeriods = useCallback((on: boolean) => {
     if (allPeriodsRef.current === on) return
     allPeriodsRef.current = on
+    setAllPeriodsLoaded(false)
     // выходим из Справочников — сразу возвращаем набор по открытому месяцу (иначе остальные страницы на миг покажут данные всех месяцев)
     if (!on && periodParsedRef.current) setParsed(periodParsedRef.current)
     void loadData(periodKeyRef.current)
@@ -896,7 +900,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   const value: Ctx = {
     edits, rows, rawBase: parsed.base, editCount,
     period: parsed.period, periodKey, periods, setPeriod, matching, matchingIsStale, matrixPriceLabel, city: parsed.city, category: parsed.category,
-    restaurants, suppliers, setAllPeriods, products: parsed.products,
+    restaurants, suppliers, setAllPeriods, allPeriodsLoaded, products: parsed.products,
     backendOnline, datasetPartial, status, syncing: syncing || !!status?.syncing, updateAll, updateStep, dataVersion, reloadData, reloadStatus,
     venues, enableVenueByName, disableVenueByName, refreshMatrix,
     renameProduct, renameSupplier, setVenue,
