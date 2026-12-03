@@ -586,6 +586,73 @@ export default function DataEditor() {
       .map(([k]) => ({ key: k, value: null as SupplierLink | null }))
     if (keep.length) setSupplierLinks([...stale, ...keep])
   }
+  // «Подставить компании из матрицы»: компании iiko, которые матрица САМА называет для поставщика (колонка D «Названия компаний как в
+  // iiko» — `supplierAlias` вида «точка::компания iiko → поставщик»), и только те, что реально покупались в этой точке (закупки всех
+  // загруженных месяцев). Сначала — запись D этой же точки; нет её — та же компания в колонке D других вкладок, если она там указывает
+  // ровно на одного поставщика и он есть в матрице этой точки. Уже записанные привязки не трогаем (кроме «мёртвых» — поставщика больше
+  // нет в матрице этой точки). По товарам НЕ угадываем: закупка у не того поставщика стала бы «По матрице». Всё попадает в
+  // несохранённые изменения — человек смотрит и жмёт «Сохранить».
+  const [fillNote, setFillNote] = useState('')
+  useEffect(() => setFillNote(''), [editorRestaurant])
+  useEffect(() => { if (!catalogDirty) setFillNote('') }, [catalogDirty])
+  const fillFromMatrix = async () => {
+    if (!allPeriodsLoaded) { window.alert('Подождите, пока загрузятся закупки всех месяцев, и нажмите снова.'); return }
+    // ТЕКУЩАЯ общая матрица (последнее «Обновить матрицу»), а не объединение со старыми снимками: колонку D, которую в таблице уже
+    // исправили, и убранных поставщиков не считаем тем, что «матрица называет»
+    const fresh = await fetchMatching().catch(() => null)
+    if (!fresh?.supplierAlias) { window.alert('Не удалось загрузить текущую матрицу — попробуйте ещё раз.'); return }
+    const m = fresh as MatchingTable
+    const disp = new Map<string, string>()
+    for (const v of Object.values(m.supplierAlias)) disp.set(norm(v), v)
+    const inMatrix = new Map<string, Set<string>>() // точка матрицы → поставщики
+    for (const k of Object.keys(m.supplierOrder ?? {})) {
+      const [r, c] = k.split('::')
+      if (!inMatrix.has(r)) inMatrix.set(r, new Set())
+      inMatrix.get(r)!.add(c)
+    }
+    const net = new Map<string, Set<string>>() // компания iiko → поставщики, к которым её относит колонка D на любых вкладках
+    for (const [k, v] of Object.entries(m.supplierAlias)) {
+      const raw = k.split('::').slice(1).join('::')
+      if (raw === norm(v)) continue // запись «поставщик → он же» — не колонка D
+      if (!net.has(raw)) net.set(raw, new Set())
+      net.get(raw)!.add(norm(v))
+    }
+    const current = new Map<string, SupplierLink[]>() // все привязки «точка + компания» (точка — как применяет withSupplierLinks)
+    for (const l of Object.values(edits.supplierLinks)) if (l) { const k = `${linkRestNorm(l)}::${norm(l.rawSupplier)}`; current.set(k, [...(current.get(k) ?? []), l]) }
+    const seen = new Set<string>()
+    const items: { key: string; value: SupplierLink | null }[] = []
+    let byPoint = 0, byNet = 0, fixed = 0
+    for (const r of rows) {
+      if (r.unit == null || !r.supplier) continue
+      if (editorRestaurant && r.restaurant !== editorRestaurant) continue
+      const R = norm(matchRestaurant(edits, r.restaurant))
+      const key = `${R}::${norm(r.supplier)}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const here = inMatrix.get(R)
+      if (!here) continue
+      let canon: string | null = null, fromPoint = false
+      const d = m.supplierAlias[key]
+      // запись этой точки решает сама: и колонка D, и случай, когда компания в iiko называется ровно как поставщик этой вкладки
+      if (d) { if (here.has(norm(d))) { canon = norm(d); fromPoint = true } }
+      else {
+        // другие вкладки — только если по всей матрице колонка D относит компанию к ОДНОМУ поставщику (и он есть в этой точке)
+        const c = [...(net.get(norm(r.supplier)) ?? [])]
+        if (c.length === 1 && here.has(c[0])) canon = c[0]
+      }
+      if (!canon) continue
+      const cur = current.get(key) ?? []
+      if (cur.some((l) => here.has(norm(l.canon)))) continue // есть действующая привязка — не трогаем
+      // «мёртвые» привязки этой точки и компании (поставщика больше нет в матрице) снимаем
+      for (const [k, l] of Object.entries(edits.supplierLinks)) if (l && k !== key && linkRestNorm(l) === R && norm(l.rawSupplier) === norm(r.supplier)) items.push({ key: k, value: null })
+      items.push({ key, value: { restaurant: restaurantDisplayByNorm.get(R) ?? r.restaurant, rawSupplier: r.supplier, canon: disp.get(canon) ?? canon } })
+      if (cur.length) fixed++; else if (fromPoint) byPoint++; else byNet++
+    }
+    if (!items.length) { setFillNote('Новых компаний из матрицы не нашлось — всё, что матрица называет и что реально покупалось, уже записано.'); return }
+    setSupplierLinks(items)
+    setSFilter('changed'); setLimit(60)
+    setFillNote(`Подставлено ${fmt(byPoint + byNet + fixed)}: по колонке «Названия компаний как в iiko» этой точки — ${fmt(byPoint)}, той же компании на других вкладках — ${fmt(byNet)}${fixed ? `, вместо устаревших привязок — ${fmt(fixed)}` : ''}. Проверьте список и нажмите «Сохранить» внизу (или «Отменить всё»).`)
+  }
   const unlinkCompany = (s: MatrixSupplier, raw: string) => {
     const items = s.links.filter((l) => norm(l.raw) === norm(raw)).map((l) => ({ key: l.key, value: null }))
     if (items.length) setSupplierLinks(items)
@@ -892,6 +959,21 @@ export default function DataEditor() {
                 {label}
               </button>
             ))}
+            {!readOnly && (
+              <button
+                onClick={() => void fillFromMatrix()}
+                title="Подставить компании из iiko, которые названы в матрице (колонка «Названия компаний как в iiko») и реально покупались в точке. Уже записанное не меняется. Сохраняется кнопкой «Сохранить» внизу."
+                className="chip ml-auto border-brand-500/40 bg-brand-500/10 text-brand-300 hover:bg-brand-500/20"
+              >
+                Подставить компании из матрицы{editorRestaurant ? ` · ${editorRestaurant}` : ''}
+              </button>
+            )}
+          </div>
+        )}
+        {tab === 'suppliers' && fillNote && (
+          <div className="mb-3 flex items-start justify-between gap-3 rounded-lg border border-brand-500/30 bg-brand-500/[0.06] px-3 py-2 text-xs text-fg-300">
+            <span>{fillNote}</span>
+            <button onClick={() => setFillNote('')} className="shrink-0 text-fg-500 hover:text-fg-200" title="Скрыть">×</button>
           </div>
         )}
 
