@@ -1062,7 +1062,7 @@ const CURATED_PACK_FIXES: Record<string, string[]> = {
  * цену малины для клубники только потому, что это "тот же поставщик, тот же
  * текст названия" — реальная подмена товара, а не просто другая тара).
  */
-function isPackSensitiveProduct(product: string): boolean {
+export function isPackSensitiveProduct(product: string): boolean {
   return product.includes('пюре') || (product.includes('ягод') && product.includes('асс'))
 }
 

@@ -6,7 +6,7 @@
 //     поставщика и он есть в матрице этой точки (supplierOrder).
 // Действующие привязки не трогаем; «мёртвые» (поставщика нет в матрице точки) заменяем. По товарам не угадываем.
 import { join } from 'node:path'
-import { getMatrix, getSettings, saveSettings, listDatasetPeriods, getDataset, dataDirPath, getEnabledRestaurants } from './store.js'
+import { getMatrix, getSettings, saveSettings, listDatasetPeriods, getDataset, dataDirPath, getEnabledRestaurants, unionAllMatrices } from './store.js'
 import * as editsDb from './editsDb.js'
 import { MONTH_RE } from './period.js'
 
@@ -88,4 +88,69 @@ export function fillSupplierLinksOnce(orgId) {
   }
   saveSettings(orgId, { supplierLinksFromMatrix: true })
   return plan.stats
+}
+
+// Одноразово (3 декабря 2026, решение заказчика «записать все ягоды»): замороженные ягоды и пюре приходят из iiko одним названием
+// («Ягода с/м в асс», «Пюре в асс»), а какая именно ягода — в фасовке («клюква», «1*ананас»). В матрице такие строки уже записаны так
+// же (колонка E + F), но в ручном режиме без привязки закупка к ним не цепляется, а привязки ставились только на то, что уже покупали.
+// Записываем привязку на КАЖДУЮ такую строку матрицы: ключ «точка::поставщик::название::фасовка» → эта же строка (с фасовкой — иначе
+// все ягоды поставщика легли бы под один ключ). Уже существующие ключи (в т.ч. отвязки) не трогаем.
+const ASSORTMENT_NAMES = new Set(['ягода с/м в асс', 'пюре в асс'])
+
+export function planBerryLinks(orgId) {
+  const base = getMatrix(orgId)
+  if (!base?.planPairsByPack) return null
+  // общая матрица + все сохранённые матрицы месяцев: строка, оставшаяся только в сохранённом месяце, тоже получает привязку
+  const union = unionAllMatricesSafe(orgId)
+  const all = union ? [base, union] : [base]
+  const edits = editsDb.getEditsForOrg(orgId)
+  // только включённые точки (служебные листы таблицы к ним не относятся); вкладка точки — «Вкладка матрицы» или её название
+  const venueByTab = new Map()
+  for (const v of getEnabledRestaurants(orgId) ?? []) venueByTab.set(norm(edits.venueOverrides?.[v]?.matrix || v), v)
+  const disp = new Map()
+  for (const m of all) for (const v of Object.values(m.supplierAlias ?? {})) disp.set(norm(v), v)
+  // как iiko пишет название (регистр) — берём из уже записанных привязок, иначе с заглавной
+  const rawDisplay = new Map()
+  for (const l of Object.values(edits.productLinks || {})) if (l?.rawProduct && ASSORTMENT_NAMES.has(norm(l.rawProduct))) rawDisplay.set(norm(l.rawProduct), l.rawProduct)
+  const items = []
+  const seen = new Set()
+  const counts = {}
+  let candidates = 0
+  for (const m of all) {
+    for (const k of [...Object.keys(m.planPairsByPack ?? {}), ...Object.keys(m.noPriceExact ?? {})]) {
+      const [r, s, seg, pack] = k.split('::')
+      if (!pack || !ASSORTMENT_NAMES.has(seg) || m.noIikoName?.[k] || seen.has(k)) continue
+      seen.add(k)
+      const venue = venueByTab.get(r)
+      if (!venue) continue
+      candidates++
+      // уже есть привязка с этой фасовкой — не трогаем; «плоская» (без фасовки) на это название — тоже, если это отвязка или привязка
+      // к ДРУГОМУ товару (её ставил человек); плоская на то же название (так их записала заморозка связей) не мешает
+      const flat = edits.productLinks?.[`${r}::${s}::${seg}::`]
+      if (edits.productLinks?.[k] || (flat && norm(flat.targetProduct) !== seg)) continue
+      const raw = rawDisplay.get(seg) ?? seg.charAt(0).toUpperCase() + seg.slice(1)
+      items.push({ key: k, value: { targetProduct: seg, supplier: disp.get(s) ?? s, rawProduct: raw, pack, restaurant: venue } })
+      counts[seg] = (counts[seg] ?? 0) + 1
+    }
+  }
+  return { items, counts, candidates }
+}
+
+function unionAllMatricesSafe(orgId) {
+  try { return unionAllMatrices(orgId) } catch { return null }
+}
+
+export function fillBerryLinksOnce(orgId) {
+  const settings = getSettings(orgId)
+  if (settings.berryLinksFromMatrix || settings.provider === 'mock') return null
+  // ключи v2 (без фасовки в ключе) — так записывать нельзя; матрица без ягод/пюре (ещё не обновляли) — попробуем при следующем запуске
+  if (settings.matrixKeysV2) return null
+  const plan = planBerryLinks(orgId)
+  if (!plan || !plan.candidates) return null
+  if (plan.items.length) {
+    editsDb.backupDbTo(join(dataDirPath(), `edits-before-berry-fill-${new Date().toISOString().replace(/[:.]/g, '-')}.db`))
+    editsDb.setProductLinks(orgId, plan.items)
+  }
+  saveSettings(orgId, { berryLinksFromMatrix: true })
+  return plan.counts
 }

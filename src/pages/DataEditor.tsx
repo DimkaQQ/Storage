@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, STATUS_META, MatchingTable, Row } from '../lib/data'
+import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, STATUS_META, MatchingTable, Row, isPackSensitiveProduct } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth, levelOf, can } from '../lib/auth'
 import { fetchPeriods, fetchDataset, fetchMatching } from '../lib/api'
@@ -324,11 +324,18 @@ export default function DataEditor() {
   // пару, даже если она хранится под другим текстом фасовки (см. выше).
   // Возвращает фасовку, под которой привязка РЕАЛЬНО лежит — она нужна,
   // чтобы снять её по точно тому же ключу, не выдумывая свой.
+  // Фасовка в ключе привязки: нужна, если у названия в матрице несколько фасовок, или строка — ассортимент «ягода с/м в асс» /
+  // «пюре в асс» (одно название на все ягоды поставщика, ягода — в фасовке). Одно правило для записи, отвязки и поиска привязки.
+  const linkPackOf = (row: MatrixRow) => {
+    const many = (packCountByTarget.get(`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`) ?? 1) > 1
+    const assortment = !!row.pack && row.productSegment.includes('асс') && isPackSensitiveProduct(row.productSegment)
+    return many || assortment ? row.pack : ''
+  }
   const resolveExplicitLink = (row: MatrixRow): { rawProduct: string; pack: string } | null => {
     const exact = linkedRawNameByTarget.get(`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}::${row.pack}`)
     if (exact) return { rawProduct: exact, pack: row.pack }
     const groupKey = `${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`
-    if ((packCountByTarget.get(groupKey) ?? 1) <= 1) {
+    if (!linkPackOf(row)) {
       const candidates = linksByTargetGroup.get(groupKey) ?? []
       if (candidates.length === 1) return candidates[0]
     }
@@ -354,7 +361,7 @@ export default function DataEditor() {
 
   // Отвязана ли строка вручную: для её собственного названия (совпадавшего по тексту) стоит отвязка — поле пустое
   const isDetached = (row: MatrixRow) => {
-    const pk = (packCountByTarget.get(`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`) ?? 1) > 1 ? row.pack : ''
+    const pk = linkPackOf(row)
     const l = edits.productLinks[`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}::${pk}`]
     return !!l && l.targetProduct === ''
   }
@@ -387,9 +394,7 @@ export default function DataEditor() {
     // одна, привязка без фасовки (плоский ключ) сработает для любой закупки
     // этого названия, независимо от того, как именно iiko у себя записал
     // фасовку (см. комментарий у packCountByTarget).
-    const groupKey = `${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`
-    const packMatters = (packCountByTarget.get(groupKey) ?? 1) > 1
-    const linkPack = packMatters ? row.pack : ''
+    const linkPack = linkPackOf(row)
     // ОТВЯЗКА: программа независима от матрицы — убрали/заменили название, и закупки под СТАРЫМ
     // названием больше к этой строке не цепляются, даже если оно совпадает с матрицей по тексту.
     // Отвязка = привязка с пустым targetProduct (см. DETACHED в data.ts). Нужна только для названий,
