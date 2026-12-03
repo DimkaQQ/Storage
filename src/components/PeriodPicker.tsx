@@ -195,9 +195,12 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {quick.map(([t, k]) => <button key={t} onClick={() => pick(k)} className={`rounded-full border px-2.5 py-1 text-[11px] ${value === k ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-600 text-fg-300 hover:border-ink-500'}`}>{t}</button>)}
               </div>
-              <button onClick={() => draft && pick(draft)} disabled={!draft} className="btn mt-2 h-9 w-full border border-brand-500/50 bg-brand-500/15 text-xs text-fg-50 hover:bg-brand-500/25 disabled:opacity-50">
-                {draft ? `${applyLabel}: ${periodTitle(draft)}` : 'Нажмите первый и последний день'}
-              </button>
+              {/* две кнопки без дат (3.12.2026, решение заказчика): «Отменить» — закрыть без изменений, «ОК»/applyLabel — применить */}
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button onClick={() => setOpen(false)} className="btn h-9 justify-center border border-ink-600 text-xs text-fg-300 hover:border-ink-500 hover:text-fg-100">Отменить</button>
+                <button onClick={() => draft && pick(draft)} disabled={!draft} title={draft ? periodTitle(draft) : 'Нажмите первый и последний день'}
+                  className="btn h-9 justify-center bg-brand-500 text-xs font-medium text-white hover:bg-brand-600 disabled:opacity-50">{applyLabel}</button>
+              </div>
             </div>
           )}
 
