@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { norm, matchRestaurant } from '../lib/data'
 import { useAuth, levelOf } from '../lib/auth'
+import PeriodPicker, { periodTitle } from '../components/PeriodPicker'
 import { useEdits } from '../lib/edits'
 import { MATRIX_SNAPSHOTS } from '../lib/features'
 import { fetchSettings, saveSettings, testConnection, fetchMatrixSnapshots, deleteMatrixSnapshot, testMatrixConnection, syncMatrix, fetchFullExport, restoreAllFromBackup, wipeAllKeepConnection, IikoSettings as Settings, SnapshotMeta, TabSnapshotMeta } from '../lib/api'
@@ -24,7 +25,7 @@ const INTERVALS: { id: Settings['interval']; label: string }[] = [
 // не зависеть от нативного виджета совсем.
 
 export default function IikoSettings() {
-  const { backendOnline, status, reloadStatus, venues, enableVenueByName, disableVenueByName, refreshMatrix, periodKey, restaurants, matching, edits, dataVersion } = useEdits()
+  const { backendOnline, status, reloadStatus, venues, enableVenueByName, disableVenueByName, refreshMatrix, periodKey, restaurants, matching, edits, dataVersion, periods } = useEdits()
   const { user } = useAuth()
   // «Для разработчика» — без пароля: кнопка просто показывает администратору скрытые разделы (запоминается в браузере)
   const [devMode, setDevMode] = useState(() => { try { return localStorage.getItem('pricecheck-dev-ui') === '1' } catch { return false } })
@@ -52,17 +53,15 @@ export default function IikoSettings() {
   const [matrixTesting, setMatrixTesting] = useState(false)
   const [matrixTestResult, setMatrixTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [matrixSyncing, setMatrixSyncing] = useState(false)
-  // Месяц, ЗА КОТОРЫЙ фиксируем матрицу (снимок «ГГГГ-ММ»: цены, названия, товары, поставщики, кто назначен) — только целый месяц
+  // Период, ЗА КОТОРЫЙ сохраняем матрицу: месяц («ГГГГ-ММ») или с 3.12.2026 любой отрезок дат («с..по») — календарь PeriodPicker
   const curMonth = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` })()
   const [matrixMonth, setMatrixMonth] = useState('')
   const [matrixMonthTouched, setMatrixMonthTouched] = useState(false)
   // пока не выбирали — месяц из шапки (если там отрезок — его месяц)
   useEffect(() => { if (!matrixMonthTouched) setMatrixMonth(/^\d{4}-\d{2}/.exec(periodKey ?? '')?.[0] ?? curMonth) }, [periodKey, matrixMonthTouched]) // eslint-disable-line react-hooks/exhaustive-deps
-  const matrixPeriod = /^\d{4}-\d{2}$/.test(matrixMonth) ? matrixMonth : ''
-  // выбор месяца: последние 24 месяца, свежие сверху
-  const monthOptions = Array.from({ length: 24 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` })
-  const MONTHS_RU = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']
-  const monthName = (m: string) => `${MONTHS_RU[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`
+  const matrixPeriod = /^\d{4}-\d{2}$/.test(matrixMonth) || /^\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}$/.test(matrixMonth) ? matrixMonth : ''
+  // «Ноябрь 2026» или «3 – 12 ноя 2026»
+  const monthName = (m: string) => periodTitle(m)
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([])
   const [tabSnapshots, setTabSnapshots] = useState<TabSnapshotMeta[]>([])
   const [matrixSyncedAt, setMatrixSyncedAt] = useState<Record<string, string>>({})
@@ -93,18 +92,28 @@ export default function IikoSettings() {
     const [a, b] = p.split('..'); return { a, b }
   }
   // Ранее зафиксированные периоды, которые целиком входят в новый (кроме точно такого же — он просто обновится)
-  const coveredBy = async (tab?: string) => {
+  // city — какой город сохраняем: снимки внутри периода, где сохранён ДРУГОЙ город, не удаляем (в файле снимка оба города)
+  const coveredBy = async (tab?: string, city?: 'almaty' | 'astana') => {
     if (!matrixPeriod) return []
     const fresh = await fetchMatrixSnapshots() // свежий список: его мог изменить другой админ
     const snapshots = fresh?.periods ?? [], tabSnapshots = fresh?.tabs ?? []
     const n = boundsOf(matrixPeriod)
     const inside = (p: string) => { if (p === matrixPeriod) return false; const x = boundsOf(p); return x.a >= n.a && x.b <= n.b }
     const out: { period: string; label: string; tab?: string }[] = []
-    if (!tab) for (const x of snapshots) if (inside(x.period)) out.push({ period: x.period, label: x.periodLabel })
+    if (!tab) for (const x of snapshots) if (inside(x.period) && !(city && (x.fixedTargets ?? []).some((t) => t !== city))) out.push({ period: x.period, label: x.periodLabel })
     for (const x of tabSnapshots) if (inside(x.period) && (!tab || norm(x.tab) === norm(tab))) out.push({ period: x.period, label: `${x.periodLabel} (${x.tab})`, tab: x.tab })
     return out
   }
   // Предупреждение ДО сохранения: «да» — прежние внутренние периоды удалятся после успешного сохранения, «нет» — ничего не делаем
+  // свои даты — не длиннее ~3 месяцев (93 дня), как принимает сервер (isValidPeriod); иначе сохранение упало бы уже в фоне
+  const rangeOk = () => {
+    const r = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(matrixPeriod)
+    if (!r) return true
+    const days = (Date.parse(r[2]) - Date.parse(r[1])) / 86400000
+    if (days <= 92) return true
+    window.alert('Свои даты — не больше 3 месяцев (93 дня). Для длинного срока сохраните матрицу по месяцам.')
+    return false
+  }
   const askCovered = (list: { label: string }[]) =>
     !list.length || window.confirm(`Уже сохранены цены за периоды, которые входят в выбранный (${matrixPeriod.replace('..', ' – ')}):\n\n${list.map((x) => '• ' + x.label).join('\n')}\n\nУдалить их и сохранить новый период? Цены этих периодов пропадут (и для Алматы, и для Астаны). «Отмена» — ничего не сохраняется.`)
   const dropCovered = async (list: { period: string; tab?: string }[]) => {
@@ -140,6 +149,7 @@ export default function IikoSettings() {
   ]).filter((x, i, arr) => arr.findIndex((y) => norm(y.tab) === norm(x.tab)) === i)
   const doSyncOne = async () => {
     if (!oneTabInfo || !matrixPeriod) return
+    if (!rangeOk()) return
     const cov = await coveredBy(oneTab); if (!askCovered(cov)) return
     setOneSyncing(true); setOneResult(null)
     const r = await syncMatrix(oneTabInfo.target, matrixPeriod, oneTab)
@@ -202,7 +212,8 @@ export default function IikoSettings() {
   }
   const doSyncMatrix = async () => {
     if (!MATRIX_SNAPSHOTS) return // без снимков фиксации нет (чтение таблицы — «Обновить матрицу»)
-    const cov = MATRIX_SNAPSHOTS ? await coveredBy() : []; if (!askCovered(cov)) return
+    if (!rangeOk()) return
+    const cov = MATRIX_SNAPSHOTS ? await coveredBy(undefined, 'almaty') : []; if (!askCovered(cov)) return
     setMatrixSyncing(true); setMatrixSyncResult(null)
     const r = await syncMatrix(undefined, MATRIX_SNAPSHOTS ? matrixPeriod || undefined : undefined)
     setMatrixSyncResult(r)
@@ -211,7 +222,8 @@ export default function IikoSettings() {
   }
   const doSyncAstana = async () => {
     if (!MATRIX_SNAPSHOTS) return
-    const cov = MATRIX_SNAPSHOTS ? await coveredBy() : []; if (!askCovered(cov)) return
+    if (!rangeOk()) return
+    const cov = MATRIX_SNAPSHOTS ? await coveredBy(undefined, 'astana') : []; if (!askCovered(cov)) return
     setAstanaSyncing(true); setAstanaSyncResult(null)
     const r = await syncMatrix('astana', MATRIX_SNAPSHOTS ? matrixPeriod || undefined : undefined)
     setAstanaSyncResult(r)
@@ -351,12 +363,24 @@ export default function IikoSettings() {
               <>
                 <div>
                   <div className="mb-1 text-base font-semibold text-fg-50">Сохранить матрицу</div>
-                  <p className="mb-3 text-xs leading-relaxed text-fg-500">Сохраняет матрицу программы (блок выше) за месяц: плановые цены, названия, товары, поставщиков и кто на что назначен. Если Google-таблицу меняли — сначала «Обновить матрицу». Сохранённый месяц потом не меняется. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
-                  <div className="mb-2 text-xs font-medium uppercase tracking-wide text-fg-500">Месяц</div>
-                  <select value={matrixMonth} onChange={(e) => { setMatrixMonth(e.target.value); setMatrixMonthTouched(true); setMatrixSyncResult(null); setAstanaSyncResult(null); setOneResult(null) }}
-                    className="h-10 w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 text-sm text-fg-100 sm:w-64">
-                    {monthOptions.map((m) => <option key={m} value={m}>{monthName(m)}{snapshots.some((x) => x.period === m && x.fixedTargets?.length) || tabSnapshots.some((x) => x.period === m && x.fixed) ? ' — есть сохранённая' : ''}</option>)}
-                  </select>
+                  <p className="mb-3 text-xs leading-relaxed text-fg-500">Сохраняет матрицу программы (блок выше) за месяц или свои даты: плановые цены, названия, товары, поставщиков и кто на что назначен. Если Google-таблицу меняли — сначала «Обновить матрицу». Сохранённый период потом не меняется. Привязки делаются в Справочниках, закупки из iiko обновляются как обычно.</p>
+                  <div className="mb-2 text-xs font-medium uppercase tracking-wide text-fg-500">Период</div>
+                  {/* календарь: целый месяц (вкладка «Месяц») или свои даты («Свои даты»: первый и последний день → «Выбрать») */}
+                  <div className="w-full sm:w-80">
+                    <PeriodPicker periods={periods} value={matrixMonth} applyLabel="Выбрать" alignLeft title={`Период, за который сохранить матрицу: ${matrixMonth ? monthName(matrixMonth) : '—'}`}
+                      onChange={(p) => { setMatrixMonth(p); setMatrixMonthTouched(true); setMatrixSyncResult(null); setAstanaSyncResult(null); setOneResult(null) }} />
+                  </div>
+                  {matrixPeriod && (snapshots.some((x) => x.period === matrixPeriod && x.fixedTargets?.length) || tabSnapshots.some((x) => x.period === matrixPeriod && x.fixed)) && (
+                    <div className="mt-1.5 text-[11px] text-warn">За этот период матрица уже сохранена — новое сохранение заменит её.</div>
+                  )}
+                  {/^\d{4}-\d{2}-\d{2}\./.test(matrixPeriod) && (() => {
+                    // какие месяцы целиком попадут под эти даты: те, чьё 1-е число внутри отрезка («Проверка цен» смотрит месяц по его 1-му числу)
+                    const [a, b] = matrixPeriod.split('..'), hit: string[] = []
+                    for (let y = +a.slice(0, 4), m = +a.slice(5, 7); `${y}-${String(m).padStart(2, '0')}-01` <= b; m === 12 ? (m = 1, y++) : m++) {
+                      const first = `${y}-${String(m).padStart(2, '0')}-01`; if (first >= a) hit.push(monthName(first.slice(0, 7)))
+                    }
+                    return <div className="mt-1.5 text-[11px] text-fg-500">Матрица за свои даты действует для просмотра, который начинается внутри этих дат (например, «Анализ потерь» со своими датами). {hit.length ? <span className="text-warn">Даты захватывают 1-е число — эта матрица будет действовать и во всей «Проверке цен» за {hit.join(', ')}.</span> : '«Проверка цен» и «Динамика цен» смотрят целые месяцы — для них сохраняйте месяц.'}</div>
+                  })()}
                 </div>
                 <div className="grid grid-cols-2 gap-0.5 rounded-xl border border-ink-700 bg-ink-900 p-0.5">
                   {([['all', 'Весь город'], ['one', 'Один ресторан']] as const).map(([id, label]) => (
@@ -427,7 +451,7 @@ export default function IikoSettings() {
             {MATRIX_SNAPSHOTS && (
               <div className="space-y-3 border-t border-ink-700/60 pt-4">
             {(() => {
-              // Один месяц — одна строка: «Ноябрь 2026 — весь город: Алматы» или «Ноябрь 2026 — рестораны: Tangirs, Сирена».
+              // Один период (месяц или свои даты) — одна строка: «Ноябрь 2026 — весь город: Алматы» или «Ноябрь 2026 — рестораны: Tangirs, Сирена».
               // Если город за месяц зафиксирован целиком, отдельные рестораны этого города за тот же месяц сервер убирает сам;
               // ресторан, зафиксированный ПОСЛЕ города, показывается в той же строке как «отдельно».
               const cityName = (t: string) => t === 'astana' ? 'Астана' : 'Алматы'
@@ -447,7 +471,7 @@ export default function IikoSettings() {
                           <div className="min-w-0">
                             <div className="font-medium text-fg-100">{monthName(m)}</div>
                             <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-400">
-                              {city && <span>{city.fixedTargets!.length === 2 ? 'весь месяц, оба города' : `весь город: ${city.fixedTargets!.map(cityName).join(', ')}`}</span>}
+                              {city && <span>{city.fixedTargets!.length === 2 ? 'оба города' : `весь город: ${city.fixedTargets!.map(cityName).join(', ')}`}</span>}
                               {tabs.length > 0 && <span>{city ? '· отдельно:' : 'рестораны:'}</span>}
                               {tabs.map((t) => (
                                 <span key={t.tab} className="chip border-ink-600 bg-ink-800/60 py-0 text-fg-300">{t.tab}
@@ -459,7 +483,7 @@ export default function IikoSettings() {
                           </div>
                           <button title={`Удалить всё сохранённое за ${monthName(m)}`} className="shrink-0 rounded-lg px-2 py-1 text-xs text-fg-500 hover:bg-ink-800 hover:text-bad"
                             onClick={async () => {
-                              if (!window.confirm(`Удалить сохранённую матрицу за ${monthName(m)}${city ? ' (весь город' + (tabs.length ? ' и отдельные рестораны' : '') + ')' : ' (все рестораны)'}? Месяц станет брать матрицу программы (последнее «Обновить матрицу»).`)) return
+                              if (!window.confirm(`Удалить сохранённую матрицу за ${monthName(m)}${city ? ' (весь город' + (tabs.length ? ' и отдельные рестораны' : '') + ')' : ' (все рестораны)'}? Период станет брать матрицу программы (последнее «Обновить матрицу»).`)) return
                               let ok = !city || await deleteMatrixSnapshot(m)
                               for (const t of tabs) if (ok) ok = await deleteMatrixSnapshot(m, t.tab)
                               loadSnapshots(); await refreshMatrix()

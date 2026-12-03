@@ -392,8 +392,8 @@ const tabHash = (tab) => createHash('sha1').update(sheetNorm(tab)).digest('hex')
 const matrixTabPath = (orgId, tab, period) => join(orgDir(orgId), `matrixtab-${tabHash(tab)}-${period}.json`)
 export function saveMatrixTabSnapshot(orgId, tab, period, slice) {
   if (!isValidPeriod(period)) throw new Error('bad period')
-  // fixed: фиксация МАТРИЦЫ ресторана за месяц (замораживает и названия); старые срезы «цены за отрезок» — без отметки
-  write(matrixTabPath(orgId, tab, period), { tab, period, savedAt: new Date().toISOString(), slice, ...(MONTH_RE.test(period) ? { fixed: true } : {}) })
+  // fixed: сохранение МАТРИЦЫ ресторана за период (месяц или с 3.12.2026 свои даты; замораживает и названия); старые срезы — без отметки
+  write(matrixTabPath(orgId, tab, period), { tab, period, savedAt: new Date().toISOString(), slice, fixed: true }) // любой период (месяц или отрезок) — сохранение матрицы, с 3.12.2026
 }
 export const getMatrixTabSnapshot = (orgId, tab, period) => read(matrixTabPath(orgId, tab, period), null)
 export function listMatrixTabSnapshots(orgId) {
@@ -534,7 +534,7 @@ function mergeTabLists(a, b) {
   return out
 }
 
-/** Рестораны (норм. название, как в ключах матрицы) городов, чья матрица в этом снимке ЗАФИКСИРОВАНА за месяц (fixedTargets). */
+/** Рестораны (норм. название, как в ключах матрицы) городов, чья матрица в этом снимке ЗАФИКСИРОВАНА (fixedTargets; месяц или свои даты). */
 function fixedRestaurantsOf(m) {
   const out = new Set()
   for (const t of m?.fixedTargets ?? []) for (const name of m?.tabsByTarget?.[t] ?? []) out.add(sheetNorm(name))

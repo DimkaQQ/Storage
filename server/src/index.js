@@ -814,18 +814,34 @@ function fixMatrixFromBase(req, res, { orgId, period, tab, target }) {
     return res.json({ ok: true, target, period, tab: hit, rows: rowKeys(slice).length, syncedAt: base.syncedAt?.[target] ?? null })
   }
   const prevSnap = getMatrixSnapshot(orgId, period)
-  const basis = prevSnap ?? base
+  // Своего снимка у периода нет, но на его даты уже действует другой сохранённый (например, сохраняем 3–10 ноя для Алматы, а ноябрь
+  // сохранён для Астаны): основой берём ТОТ снимок, и сохранённые в нём города остаются из него (legacy) — иначе новый, более узкий
+  // снимок отдал бы другому городу на эти дни живые цены вместо сохранённых.
+  let inherited = null
+  if (!prevSnap) {
+    const r = resolveMatrixFor(orgId, period, { withTabs: false, allowLater: false })
+    if (r.snapshotPeriod && r.snapshotPeriod !== period) inherited = getMatrixSnapshot(orgId, r.snapshotPeriod)
+  }
+  const basis = prevSnap ?? inherited ?? base
   const merged = { ...basis, ...mergeMatching(basis, sliceMatching(base, cityTabs), cityTabs) }
   merged.tabsByTarget = { ...(basis.tabsByTarget ?? {}), [target]: cityTabs }
   merged.allTabsByTarget = { ...(basis.allTabsByTarget ?? {}), [target]: base.allTabsByTarget?.[target] ?? [] }
-  if (MONTH_RE.test(period)) {
-    // отметки берём только у снимка ЭТОГО же месяца; старый снимок без отметок (авто-копия) — цены другого города в нём остаются его (legacyTargets)
+  {
+    // с 3.12.2026 сохраняется не только месяц, но и любой отрезок дат («Сохранение матрицы» → календарь) — отметка ставится всегда.
+    // отметки берём только у снимка ЭТОГО же периода; старый снимок без отметок (авто-копия) — цены другого города в нём остаются его (legacyTargets)
     const prevFixed = prevSnap ? (Array.isArray(prevSnap.fixedTargets) ? prevSnap.fixedTargets : null) : []
     merged.fixedTargets = [...new Set([...(prevFixed ?? []), target])]
-    merged.legacyTargets = prevFixed === null
+    if (inherited) {
+      // города, сохранённые в унаследованном снимке (его fixedTargets + legacy; у совсем старого снимка — все), остаются его ценами
+      // (fixedTargets без legacyTargets — снимок до 29.11.2026: resolveMatrixFor и сейчас берёт из него ВСЕ города, повторяем то же)
+      const keepOld = Array.isArray(inherited.fixedTargets)
+        ? [...inherited.fixedTargets, ...(Array.isArray(inherited.legacyTargets) ? inherited.legacyTargets : Object.keys(inherited.tabsByTarget ?? {}))]
+        : Object.keys(inherited.tabsByTarget ?? {})
+      merged.legacyTargets = [...new Set(keepOld)].filter((t) => t !== target)
+    } else merged.legacyTargets = prevFixed === null
       ? Object.keys(prevSnap.tabsByTarget ?? {}).filter((t) => t !== target)
       : (prevSnap?.legacyTargets ?? []).filter((t) => t !== target)
-  } else { delete merged.fixedTargets; delete merged.legacyTargets }
+  }
   saveMatrixSnapshot(orgId, period, merged)
   // «весь город» за тот же период перекрывает прежние отдельные фиксации ресторанов этого города за него
   const mine = new Set(cityTabs.map(normKey))

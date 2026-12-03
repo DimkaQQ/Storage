@@ -66,7 +66,7 @@ const STATUS_FILTERS: { id: Status; label: string }[] = [
 const packLabel = (r: { pack?: string }) => String(r.pack ?? '').trim()
 
 export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: Row[]; city?: string | null; noData?: boolean; headerSlot?: HTMLElement | null }) {
-  const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey } = useEdits()
+  const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey, setPeriod } = useEdits()
   // роль 4: только смотреть — покраска строк, заметки и выбор варианта недоступны (их ставят роли 5 и 6), фильтры и «Обновить iiko» — можно
   const canEdit = can.edit(levelOf(useAuth().user))
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
@@ -112,7 +112,16 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
   // даты загрузки из iiko; не выбирали — открытый месяц
   const [loadPeriod, setLoadPeriod] = useState<string | null>(null)
   // сменили месяц проверки в шапке — даты загрузки снова «этот месяц» (иначе «Обновить iiko» грузил бы старые даты)
-  useEffect(() => { setLoadPeriod(null) }, [periodKey])
+  const keepLoad = useRef(false) // месяц в шапке сменили мы сами (по датам загрузки) — даты загрузки не сбрасываем
+  useEffect(() => { if (keepLoad.current) { keepLoad.current = false; return } setLoadPeriod(null) }, [periodKey])
+  // выбрали даты загрузки (например 1–3 декабря) — «Загрузки (матрицы)» в шапке сразу переходит на их месяц. Если открытый месяц
+  // и так внутри дат — остаётся он; иначе — месяц конца отрезка (28 ноя – 3 дек → декабрь)
+  const chooseLoadPeriod = (p: string) => {
+    setLoadPeriod(p)
+    const a = /^(\d{4}-\d{2})/.exec(p)?.[1], b = (/\.\.(\d{4}-\d{2})/.exec(p) ?? /^(\d{4}-\d{2})/.exec(p))?.[1]
+    if (!a || !b || (periodKey >= a && periodKey <= b)) return
+    keepLoad.current = true; setPeriod(b)
+  }
   const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdRunning(true); setUpdMsg(null); try { setUpdMsg(await updateAll(city, loadPeriod ?? periodKey)) } finally { updBusy.current = false; setUpdRunning(false) } }
   useEffect(() => { setUpdMsg(null) }, [period, city])
   // Обновление может запустить другой пользователь: пока страница открыта, раз в 6 секунд смотрим статус (кнопка тогда показывает «идёт
@@ -478,9 +487,9 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
             <span className={`h-1.5 w-1.5 rounded-full ${moneyMode ? 'bg-brand-400' : 'bg-slate-600'}`} />
             {moneyMode ? 'Общ. сумма закупки' : 'тенге за 1кг'}
           </button>
-          {/* даты загрузки из iiko (только «Свои даты»): меняют ТОЛЬКО то, что загрузит «Обновить iiko», экран остаётся на месяце из шапки */}
-          <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={setLoadPeriod} only="days" compact prefix="Период загрузки:" applyLabel="Загружать"
-            title={`За какие даты загрузить данные из iiko кнопкой «Обновить iiko»: ${periodTitle(loadPeriod ?? periodKey)}. Месяц проверки — в шапке.`} />
+          {/* даты загрузки из iiko (только «Свои даты», подтверждение «ОК»): что загрузит «Обновить iiko»; месяц в шапке переходит на месяц этих дат */}
+          <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={chooseLoadPeriod} only="days" compact prefix="Период загрузки:" applyLabel="ОК"
+            title={`За какие даты загрузить данные из iiko кнопкой «Обновить iiko»: ${periodTitle(loadPeriod ?? periodKey)}. Месяц проверки в шапке переключится на месяц этих дат.`} />
             <button onClick={runUpdate} disabled={syncing} title={`Обновить iiko: ${city || 'все города'}, ${periodTitle(loadPeriod ?? periodKey)}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Сохранении матрицы»). Даты — слева, город и месяц проверки — в шапке.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
               <ISync width={16} height={16} className={syncing ? 'animate-spin' : ''} /> {syncing ? (updateStep || (updRunning ? 'Обновляю…' : 'Идёт обновление…')) : 'Обновить iiko'}

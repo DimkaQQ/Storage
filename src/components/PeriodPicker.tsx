@@ -48,11 +48,13 @@ export function periodTitle(p: string): string {
  *       'days'  — только «Свои даты» (у «Обновить iiko»: за какие даты загрузить, больше ничего не меняет).
  * compact — маленькая кнопка; prefix — подпись перед значением; title — подсказка кнопки. city — не используется (совместимость).
  */
-export default function PeriodPicker({ periods, value, onChange, only, compact, prefix, title, applyLabel = 'Показать', fixedLabel }: {
+export default function PeriodPicker({ periods, value, onChange, only, compact, prefix, title, applyLabel = 'Показать', fixedLabel, alignLeft }: {
   periods: PeriodMeta[]; value: string; onChange: (period: string) => void; city?: string | null
   only?: 'month' | 'days'; compact?: boolean; prefix?: string; title?: string; applyLabel?: string
   /** постоянная надпись кнопки вместо выбранного периода (шапка Проверки цен: «Загрузки (матрицы)») */
   fixedLabel?: string
+  /** окно календаря открывается вправо от кнопки (кнопка у левого края, как в «Сохранении матрицы») */
+  alignLeft?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'month' | 'days'>(only ?? (MONTH_RE.test(value) ? 'month' : 'days'))
@@ -86,7 +88,8 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
 
   const loaded = useMemo(() => new Map(periods.filter((p) => MONTH_RE.test(p.period)).map((p) => [p.period, p])), [periods])
   // месяц с зафиксированной матрицей: город целиком (fixedTargets) или отдельный ресторан за этот месяц
-  const fixedIn = (month: string) => snaps.some((x) => x.period === month && (x.tab ? x.fixed : (x.fixedTargets?.length ?? 0) > 0))
+  // замок на месяце: сохранённая матрица действует на месяц — снимок самого месяца или своих дат, захватывающих его 1-е число
+  const fixedIn = (month: string) => snaps.some((x) => { const b = boundsOf(x.period); return !!b && b.a <= `${month}-01` && `${month}-01` <= b.b && (x.tab ? x.fixed : (x.fixedTargets?.length ?? 0) > 0) })
 
   const pick = (p: string) => { onChange(p); setOpen(false) }
   // календарь дней
@@ -94,14 +97,12 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
   const firstDow = (new Date(vy, vm - 1, 1).getDay() + 6) % 7 // 0 — понедельник
   const cells: (string | null)[] = [...Array(firstDow).fill(null), ...Array.from({ length: lastDay(vy, vm) }, (_, i) => `${view}-${pad(i + 1)}`)]
   const shiftView = (d: number) => { let y = vy, m = vm + d; if (m < 1) { m = 12; y-- } if (m > 12) { m = 1; y++ } setView(`${y}-${pad(m)}`) }
-  // only="days" (даты загрузки iiko) — без кнопки подтверждения: каждый клик сразу применяется (первый — один день, второй — отрезок),
-  // окно остаётся открытым и закрывается кликом мимо
-  const instant = only === 'days'
+  // Даты выбираются двумя кликами (первый — начало, второй — конец) и применяются кнопкой внизу (у дат загрузки iiko — «ОК»;
+  // 3.12.2026 по просьбе заказчика вернули подтверждение вместо мгновенного применения). Клик мимо — закрыть без изменений.
   const clickDay = (d: string) => {
-    if (!selA || selB) { setSelA(d); setSelB(null); if (instant) onChange(d); return }
+    if (!selA || selB) { setSelA(d); setSelB(null); return }
     const a = d < selA ? d : selA, b = d < selA ? selA : d
     setSelA(a); setSelB(b)
-    if (instant) onChange(keyOf(a, b))
   }
   const endB = selB ?? (selA && hover && hover >= selA ? hover : null)
   const inSel = (d: string) => !!selA && d >= selA && d <= (endB ?? selA)
@@ -137,7 +138,7 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
       </button>
 
       {open && (
-        <div className="animate-scale-in absolute right-0 z-30 mt-2 w-[330px] max-w-[calc(100vw-24px)] origin-top-right overflow-hidden rounded-xl border border-ink-700 bg-ink-850 shadow-card">
+        <div className={`animate-scale-in absolute ${alignLeft ? 'left-0 origin-top-left' : 'right-0 origin-top-right'} z-30 mt-2 w-[330px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-ink-700 bg-ink-850 shadow-card`}>
           {only ? <div className="border-b border-ink-700/60 px-3 py-2 text-xs font-semibold text-fg-400">{only === 'month' ? 'Месяц проверки и его матрица' : 'Даты загрузки из iiko'}</div>
             : <div className="flex gap-1 border-b border-ink-700/60 p-2">{tabBtn('month', 'Месяц')}{tabBtn('days', 'Свои даты')}</div>}
 
@@ -194,11 +195,9 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {quick.map(([t, k]) => <button key={t} onClick={() => pick(k)} className={`rounded-full border px-2.5 py-1 text-[11px] ${value === k ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-600 text-fg-300 hover:border-ink-500'}`}>{t}</button>)}
               </div>
-              {instant ? null : (
-                <button onClick={() => draft && pick(draft)} disabled={!draft} className="btn mt-2 h-9 w-full border border-brand-500/50 bg-brand-500/15 text-xs text-fg-50 hover:bg-brand-500/25 disabled:opacity-50">
-                  {draft ? `${applyLabel}: ${periodTitle(draft)}` : 'Нажмите первый и последний день'}
-                </button>
-              )}
+              <button onClick={() => draft && pick(draft)} disabled={!draft} className="btn mt-2 h-9 w-full border border-brand-500/50 bg-brand-500/15 text-xs text-fg-50 hover:bg-brand-500/25 disabled:opacity-50">
+                {draft ? `${applyLabel}: ${periodTitle(draft)}` : 'Нажмите первый и последний день'}
+              </button>
             </div>
           )}
 

@@ -6,7 +6,7 @@ import { IGauge, IScale, ISpark, IChart, IDatabase, ISync, IUser, ILogout, ILaye
 import ScopePicker from './components/ScopePicker'
 import ThemePicker from './components/ThemePicker'
 import FilterDropdown from './components/FilterDropdown'
-import PeriodPicker from './components/PeriodPicker'
+import PeriodPicker, { periodTitle } from './components/PeriodPicker'
 import { DYNAMICS } from './lib/features'
 
 // Pages are code-split: only the open page's code is downloaded.
@@ -74,6 +74,8 @@ export default function App() {
   // месяцев и обоих городов; уходим со страницы — возвращается открытый месяц. (Страницы остаются смонтированными, поэтому следим за page.)
   useEffect(() => { setAllPeriods(page === 'data') }, [page, setAllPeriods])
   const level = levelOf(user)
+  // у месяца без загруженных закупок своей подписи нет — берём название выбранного периода («Декабрь 2026»)
+  const periodShown = period || periodTitle(periodKey)
   const nav = NAV.filter((n) => level >= n.min)
 
   const categories = useMemo(() => [...new Set(allRows.map((r) => r.category))].sort(), [allRows])
@@ -200,8 +202,8 @@ export default function App() {
             <div className="flex items-center justify-between gap-4 px-8 py-4">
               <div className="min-w-[8rem] flex-1">
                 <h1 className="truncate text-lg font-bold text-fg-50">{nav.find((n) => n.id === page)!.label}</h1>
-                {page === 'dynamics' ? <p className="truncate text-xs text-fg-500">История закупочной цены позиции по загруженным периодам</p> : page === 'data' ? null : <p className="truncate text-xs text-fg-500" title={`Период: ${period}${matrixPriceLabel ? ` · Плановые цены: ${matrixPriceLabel}` : ''}`}>
-                  Период: <span className="text-fg-300">{period}</span>
+                {page === 'dynamics' ? <p className="truncate text-xs text-fg-500">История закупочной цены позиции по загруженным периодам</p> : page === 'data' ? null : <p className="truncate text-xs text-fg-500" title={`Период: ${periodShown}${matrixPriceLabel ? ` · Плановые цены: ${matrixPriceLabel}` : ''}`}>
+                  Период: <span className="text-fg-300">{periodShown}</span>
                   {/* в Проверке цен матрица видна отдельной плашкой справа — в подписи только период */}
                   {matrixPriceLabel && <span title="Для сверки берутся плановые цены, действовавшие в первый день этого периода"> · Плановые цены: <span className="text-fg-300">{matrixPriceLabel}</span></span>}
                 </p>}
