@@ -830,7 +830,7 @@ export default function DataEditor() {
         {/* Что требует внимания — плитки ведут на нужную вкладку с уже включённым фильтром */}
         {(() => {
           const tiles = [
-            { n: supplierCounts.new, title: 'Компании нет в справочнике', hint: 'привязать к поставщику матрицы или подтвердить', go: () => { setTab('suppliers'); setSFilter('new'); setQ(''); setLimit(60) } },
+            { n: supplierCounts.new, title: 'Компании нет в справочнике', hint: 'Есть приход в iiko, но нет поставщика в матрице', go: () => { setTab('suppliers'); setSFilter('new'); setQ(''); setLimit(60) } },
             { n: unmatchedAll.list.length, title: 'Закупки нет в матрице', hint: 'привязать к товару матрицы', go: () => { setTab('products'); setUnmatchedOpen(true); setQ(''); setLimit(60) } },
             { n: noNameCount, title: 'Строки матрицы без названия из iiko', hint: 'вписать, как товар называется в iiko', go: () => { setTab('products'); setUnmatchedOpen(false); setNoNameOnly(true); setPChangedOnly(false); setQ(''); setLimit(60) } },
           ].filter((t) => t.n > 0)
