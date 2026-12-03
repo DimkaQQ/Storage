@@ -1,9 +1,9 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, STATUS_META, MatchingTable, Row, isPackSensitiveProduct } from '../lib/data'
+import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, isPackSensitiveProduct } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth, levelOf, can } from '../lib/auth'
-import { fetchPeriods, fetchDataset, fetchMatching } from '../lib/api'
+import { fetchPeriods, fetchDataset } from '../lib/api'
 import { Section, InfoTip, Checkbox } from '../components/ui'
 import { EditableText } from '../components/EditableCell'
 import ProductLabelSuggest from '../components/ProductLabelSuggest'
@@ -64,7 +64,6 @@ export default function DataEditor() {
     setProductLink, setProductLinks,
     suppliers: suppliersBase, restaurants, matching: matchingBase, setSupplierLinks, manualMode, enableManualMode, status,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt, allPeriodsLoaded,
-    updateAll, syncing,
   } = useEdits()
   // матрица + ручные привязки поставщиков из программы (см. withSupplierLinks в lib/data.ts)
   const matching = useMemo(() => withSupplierLinks(matchingBase, edits, manualMode), [matchingBase, edits.supplierLinks, edits.venueOverrides, manualMode])
@@ -634,99 +633,6 @@ export default function DataEditor() {
   const activeFilterDims = (excludedRestaurant.size && !editorRestaurant ? 1 : 0) + (excludedName.size ? 1 : 0) + (excludedPack.size ? 1 : 0)
   const resetAllFilters = () => { setExcludedRestaurant(new Set()); setExcludedName(new Set()); setExcludedPack(new Set()) }
 
-  // «Товары iiko за год» — Excel со ВСЕМИ закупками за последние 12 месяцев (все точки, оба города), не зависит от выбранной точки
-  // и фильтров. Недостающие месяцы можно сначала догрузить из iiko (тем же «Обновить iiko», по одному месяцу).
-  const [yearStep, setYearStep] = useState('')
-  const exportIikoYear = async () => {
-    if (yearStep || syncing) return
-    // сверка считается по привязкам — несохранённые правки дали бы отчёт, которого нет ни в «Проверке цен», ни у других
-    if (catalogDirty) { window.alert('Сначала сохраните или отмените изменения в Справочниках — отчёт считается по сохранённым привязкам.'); return }
-    const monthTitle = (m: string) => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString('ru-RU', { month: 'long', year: 'numeric' }) }
-    const now = new Date()
-    const months: string[] = []
-    for (let i = 11; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`) }
-    const problems: string[] = []
-    try {
-      setYearStep('Проверяю загруженные месяцы…')
-      let loaded = new Set(((await fetchPeriods()) ?? []).map((p) => p.period))
-      const missing = months.filter((m) => !loaded.has(m))
-      if (missing.length && window.confirm(`Из iiko ещё не загружены: ${missing.map(monthTitle).join(', ')}.\n\nОК — загрузить их сейчас (может занять несколько минут на месяц), потом выгрузить.\nОтмена — выгрузить только уже загруженные месяцы.`)) {
-        for (const m of missing) {
-          setYearStep(`Загружаю из iiko: ${monthTitle(m)}…`)
-          const r = await updateAll(null, m, 1)
-          if (!r.ok) problems.push(`${monthTitle(m)}: ${r.message}`)
-        }
-        loaded = new Set(((await fetchPeriods()) ?? []).map((p) => p.period))
-      }
-      setYearStep('Собираю отчёт…')
-      // ОДИН лист: строка = месяц + точка + поставщик + товар + фасовка (как прислал iiko), с ценой, планом и статусом по матрице
-      // ЭТОГО месяца (та же сверка, что в «Проверке цен») и поставками по дням в разбираемом виде — по файлу можно восстановить
-      // закупки целиком (`ГГГГ-ММ-ДД|кол-во|сумма; …`).
-      const head = ['Месяц', 'Город', 'Точка', 'Бренд', 'Юрлицо', 'Категория', 'Склады', 'Поставщик (iiko)', 'Товар (iiko)', 'Фасовка',
-        'Кол-во', 'Сумма, ₸', 'Цена за ед., ₸', 'Поставщик в матрице', 'Товар в матрице', 'План-цена, ₸', 'Статус', 'Должны покупать у', 'Поставки по дням (дата|кол-во|сумма)']
-      const lines: (string | number)[][] = []
-      const used: string[] = []
-      const r3 = (x: number) => Math.round(x * 1000) / 1000
-      for (const mo of months) {
-        if (!loaded.has(mo)) continue
-        const ds = await fetchDataset(mo).catch(() => null)
-        if (!ds?.restaurants) { problems.push(`${monthTitle(mo)}: не удалось прочитать закупки`); continue }
-        if (!ds.restaurants.length) continue
-        used.push(mo)
-        // сверка с матрицей этого месяца — по тем же правилам и привязкам, что «Проверка цен»
-        const byKey = new Map<string, Row>()
-        let mm: MatchingTable | null = null
-        let scoped = new Set<string>()
-        try {
-          const m = await fetchMatching(mo)
-          if (m?.planPairs) {
-            mm = withSupplierLinks(m as MatchingTable, edits, manualMode)
-            const parsedM = parseDataset(ds)
-            scoped = new Set(parsedM.base.map((b) => b.restaurant))
-            for (const r of computeRows(parsedM.base, edits, m as MatchingTable, parsedM.restaurants, manualMode)) {
-              if (r.unit == null) continue
-              // точный ключ (с кол-вом) — две позиции с одним названием в месяце не должны получить чужой статус/вариант
-              const k = `${r.restaurant}::${r.supplier}::${r.productRaw}::${r.pack}`
-              if (!byKey.has(`${k}::${r3(r.qty)}`)) byKey.set(`${k}::${r3(r.qty)}`, r)
-              if (!byKey.has(k)) byKey.set(k, r)
-            }
-          }
-        } catch { mm = null }
-        if (!mm) problems.push(`${monthTitle(mo)}: матрица месяца не загрузилась — у строк статус «матрица не загрузилась»`)
-        for (const r of ds.restaurants) for (const it of r.items ?? []) {
-          if (!it || typeof it.p !== 'string') continue
-          const q = Number(it.q) || 0, sum = Number(it.m) || 0
-          const k = `${r.name}::${it.s ?? ''}::${it.p}::${it.k ?? ''}`
-          const row = byKey.get(`${k}::${r3(q)}`) ?? byKey.get(k)
-          // поставщик матрицы — по привязкам этой точки (как сопоставляет «Проверка цен»), а не подпись-переименование
-          const canon = mm ? supplierAliasFor(mm, matchRestaurant(edits, r.name), it.s ?? '') ?? '' : ''
-          const matrixProduct = row?.productLabel ?? (row?.variants?.length ? row.variants.map((v) => v.label ?? '').filter(Boolean).join(' / ') : '')
-          const status = !mm ? 'матрица не загрузилась' : row ? STATUS_META[row.status].label : !scoped.has(r.name) ? 'точка не включена' : 'не сверяется'
-          lines.push([
-            mo, r.city ?? '', r.name, r.brand ?? '', r.entity ?? '', r.category ?? '', (r.stores ?? []).join('; '),
-            it.s ?? '', it.p, it.k ?? '', r3(q), Math.round(sum * 100) / 100, q ? Math.round((sum / q) * 100) / 100 : '',
-            canon, matrixProduct, row?.plan ?? row?.designatedPlan ?? '',
-            status, row?.designatedSuppliers?.join(', ') ?? '',
-            Array.isArray(it.d) ? it.d.map((d: [string, number, number]) => `${d[0]}|${r3(Number(d[1]) || 0)}|${Math.round((Number(d[2]) || 0) * 100) / 100}`).join('; ') : '',
-          ])
-        }
-      }
-      if (!lines.length) { window.alert('За последние 12 месяцев закупок не нашлось — сначала загрузите месяцы из iiko.'); return }
-      const XLSX = await import('xlsx')
-      const wb = XLSX.utils.book_new()
-      const title = [`Закупки из iiko и сверка с матрицей: ${monthTitle(months[0])} – ${monthTitle(months[months.length - 1])}, все точки и города. Есть данные за ${used.length} из 12 мес.: ${used.map(monthTitle).join(', ') || '—'}. «не сверяется» — позиции, которые «Проверка цен» не сверяет (перемещения между складами, рынок, исключённые категории); «точка не включена» — точка выключена в «Точках сети»`]
-      const ws = XLSX.utils.aoa_to_sheet([title, head, ...lines])
-      ws['!cols'] = [{ wch: 8 }, { wch: 9 }, { wch: 22 }, { wch: 16 }, { wch: 14 }, { wch: 10 }, { wch: 22 }, { wch: 28 }, { wch: 34 }, { wch: 12 },
-        { wch: 9 }, { wch: 11 }, { wch: 11 }, { wch: 28 }, { wch: 34 }, { wch: 11 }, { wch: 16 }, { wch: 22 }, { wch: 60 }]
-      ws['!autofilter'] = { ref: `A2:S${lines.length + 2}` }
-      XLSX.utils.book_append_sheet(wb, ws, 'Отчёт')
-      XLSX.writeFile(wb, `otchet-iiko-${months[0]}_${months[months.length - 1]}.xlsx`)
-      if (problems.length) window.alert(`Excel выгружен, но есть проблемы:\n${problems.join('\n')}`)
-    } catch (e) {
-      window.alert(`Не получилось выгрузить: ${(e as Error)?.message || e}`)
-    } finally { setYearStep('') }
-  }
-
   // выбранная точка сужает все вкладки, в т.ч. «Точки»
   const venuesInScope = useMemo(() => (editorRestaurant ? restaurants.filter((r) => r.name === editorRestaurant) : restaurants), [restaurants, editorRestaurant])
   const productsInScope = useMemo(() => (editorRestaurant ? matrixRows.filter((r) => r.restaurant === editorRestaurant) : matrixRows), [matrixRows, editorRestaurant])
@@ -776,14 +682,6 @@ export default function DataEditor() {
           ) : (
             <span className="chip border-good/30 bg-good/10 text-good"><ICheck width={12} height={12} /> {lastSavedAt ? `Сохранено в ${new Date(lastSavedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}` : 'Все изменения сохранены'}</span>
           )}
-          <button
-            onClick={() => void exportIikoYear()}
-            disabled={!!yearStep || syncing}
-            title="Excel со всеми товарами из закупок iiko за последние 12 месяцев — все точки и оба города. Недостающие месяцы можно сначала загрузить из iiko."
-            className="chip border-brand-500/40 bg-brand-500/10 text-brand-300 hover:bg-brand-500/20 disabled:opacity-60"
-          >
-            {yearStep || 'Отчёт iiko за год (Excel)'}
-          </button>
         </div>
       </div>
 
