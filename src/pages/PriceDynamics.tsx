@@ -11,14 +11,12 @@ import { ISearch, ISort, IChevron, ISync, ICheck, IClose, IDownload } from '../c
 import { periodTitle } from '../components/PeriodPicker'
 import FilterDropdown from '../components/FilterDropdown'
 import PositionDrill from '../components/PositionDrill'
-import DynamicsPeriodPicker, { snapRange, changeGran, rangeTitle } from '../components/DynamicsPeriodPicker'
+import DynamicsPeriodPicker, { snapRange, rangeTitle } from '../components/DynamicsPeriodPicker'
 
 interface Loaded { period: string; data: any; matching: any }
 
 const GRAN: { id: Granularity; label: string }[] = [{ id: 'day', label: 'По дням' }, { id: 'week', label: 'По неделям' }, { id: 'month', label: 'По месяцам' }, { id: 'quarter', label: 'По кварталам' }, { id: 'halfyear', label: 'По полугодиям' }, { id: 'year', label: 'По годам' }]
 const SORTS: { id: 'step' | 'impact' | 'total' | 'rest'; label: string }[] = [{ id: 'step', label: 'Рост цены, %' }, { id: 'total', label: 'Рост за период, %' }, { id: 'rest', label: 'Точка А–Я' }]
-const coarser: Partial<Record<Granularity, Granularity>> = { day: 'week', week: 'month', month: 'quarter', quarter: 'halfyear', halfyear: 'year' } // следующая, более крупная детализация
-const MAX_COLS = 4 // столько периодов показываем в таблице; остальные — по кнопке «Все периоды» (иначе таблица шире экрана)
 
 /** Выбор позиции: поле с подсказками (без родного списка браузера — он рисуется по-разному и ломает ровность). */
 function ProductPicker({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { name: string; count: number }[] }) {
@@ -84,6 +82,8 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   // (иначе плитки и фильтры уезжали бы вверх, как раньше); пересчёт при изменении окна и того, что над таблицей
   const tableBoxRef = useRef<HTMLDivElement>(null)
   const [boxH, setBoxH] = useState<number | null>(null)
+  // ширина видимой части таблицы: раскрытая строка (поставки) держится в ней и не уезжает при боковой прокрутке
+  const [boxW, setBoxW] = useState<number | null>(null)
   const fitRef = useRef(() => {})
   fitRef.current = () => {
     const el = tableBoxRef.current
@@ -120,7 +120,6 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const [supSel, setSupSel] = useState<Set<string>>(new Set())
   const [trend, setTrend] = useState<'all' | 'up' | 'down' | 'flat' | 'single' | 'stale'>('all')
   const [sort, setSort] = useState<'step' | 'impact' | 'total' | 'rest'>('step')
-  const [allCols, setAllCols] = useState(false)
   const [limit, setLimit] = useState(100)
   const detailRef = useRef<HTMLDivElement>(null)
   const [loaded, setLoaded] = useState<Loaded[]>([])
@@ -273,7 +272,8 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const multi = series.length > 1
   const lines = series
   useEffect(() => { setLimit(100); if (tableBoxRef.current) tableBoxRef.current.scrollTop = 0 }, [trend, sort, q, supSel, scope, gran, loaded])
-  const shownBuckets = allCols ? built.buckets : built.buckets.slice(-MAX_COLS)
+  // все периоды сразу (4.12.2026, решение заказчика): не помещаются — таблица прокручивается вбок, «Позиция» прилипает слева
+  const shownBuckets = built.buckets
 
   // Excel: лист «Динамика» — то, что на экране (фильтры, сортировка), но со ВСЕМИ колонками периодов; лист «Поставки по дням» —
   // каждая поставка этих позиций (дата, кол-во, сумма, цена, к прошлой поставке, к плану). Период и детализация — строкой над таблицей.
@@ -323,6 +323,13 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   }, [series])
 
   const blocking = loading && loaded.length === 0 // пока есть что показать, прежние данные остаются на экране, а загрузка — маленькая пометка
+  useEffect(() => {
+    const el = tableBoxRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => setBoxW(el.clientWidth))
+    ro.observe(el); setBoxW(el.clientWidth)
+    return () => ro.disconnect()
+  }, [blocking, built.positions.length === 0]) // таблица появляется/исчезает — переподписываемся
   const noData = !loading && chosen.length === 0
   // месяцы выбранных дат, за которые в системе нет ни одного загруженного периода
   const missing = useMemo(() => {
@@ -362,9 +369,9 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
     <div className="space-y-5">
       {!blocking && built.positions.length > 0 && (
         <div className="grid grid-cols-3 gap-4">
-          <DynStat delay={0} tone="slate" label="Позиций в выборке" value={String(base.length)} hint={`периодов: ${chosen.length}`} />
-          <DynStat delay={50} tone="bad" label="Цена выросла" value={String(counts.up)} hint={counts.up ? 'последняя цена выше предпоследней' : 'нет роста'} />
-          <DynStat delay={100} tone="good" label="Цена снизилась" value={String(counts.down)} hint={counts.down ? 'последняя цена ниже предпоследней' : 'нет снижения'} />
+          <DynStat delay={0} tone="slate" label="Позиций в выборке" value={String(base.length)} hint={`показать все · периодов: ${chosen.length}`} active={trend === 'all'} onClick={() => setTrend('all')} />
+          <DynStat delay={50} tone="bad" label="Цена выросла" value={String(counts.up)} hint={counts.up ? 'последняя цена выше предпоследней' : 'нет роста'} active={trend === 'up'} onClick={() => setTrend((v) => (v === 'up' ? 'all' : 'up'))} />
+          <DynStat delay={100} tone="good" label="Цена снизилась" value={String(counts.down)} hint={counts.down ? 'последняя цена ниже предпоследней' : 'нет снижения'} active={trend === 'down'} onClick={() => setTrend((v) => (v === 'down' ? 'all' : 'down'))} />
         </div>
       )}
 
@@ -412,35 +419,25 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
         <>
           <Section
             title="Динамика цен по всем позициям"
-            right={built.buckets.length > MAX_COLS ? <button onClick={() => setAllCols((v) => !v)} className="btn border border-ink-700 bg-ink-900 text-fg-300 hover:bg-ink-800">{allCols ? `Только последние ${MAX_COLS}` : `Все периоды (${built.buckets.length})`}</button> : undefined}
-          >
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <InfoTip text={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Δ» — последняя цена по сравнению с предпоследней закупкой этой позиции · нажмите на строку — каждая поставка по датам`} />
-              {([['all', 'Все', base.length], ['up', 'Выросла', counts.up], ['down', 'Снизилась', counts.down]] as const).map(([id, label, n]) => (
-                <button key={id} onClick={() => setTrend(id)} className={`h-8 rounded-full border px-3 text-xs ${trend === id ? 'border-brand-500 bg-brand-500/20 text-fg-50' : 'border-ink-700 bg-ink-900 text-fg-300 hover:bg-ink-800'}`}>{label} <span className="text-fg-500">{n}</span></button>
-              ))}
-              <div className="ml-auto flex items-center gap-2 text-xs text-fg-400">Сортировать
+            right={
+              <div className="flex items-center gap-2 text-xs text-fg-400">
+                <InfoTip text={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Δ» — последняя цена по сравнению с предпоследней закупкой этой позиции · фильтр «Все / Выросла / Снизилась» — плитки сверху · нажмите на строку — каждая поставка по датам`} />
+                Сортировать
                 <FilterDropdown label="Сортировать" icon={ISort} noAll wide value={SORTS.find((o) => o.id === sort)!.label} options={SORTS.map((o) => o.label)}
                   onChange={(l) => { const o = SORTS.find((x) => x.label === l); if (o) setSort(o.id) }} />
               </div>
-            </div>
-
+            }
+          >
             {built.buckets.length === 1 && (
               // одна колонка — сравнивать не с чем (например, выбрано одно полугодие): подсказываем, как увидеть изменение
               <div className="mb-3 text-xs text-fg-400">В выбранном периоде одна колонка ({built.buckets[0].label}) — сравнивать не с чем. Выберите в «Периоде» две единицы и больше (например, 3 и 4 квартал) или детализацию помельче.</div>
-            )}
-            {built.buckets.length > MAX_COLS && !allCols && (
-              <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-400">
-                <span>Показаны последние {MAX_COLS} из {built.buckets.length} периодов.</span>
-                {coarser[gran] && <button onClick={() => userRange({ gran: coarser[gran]!, ...(from && to ? changeGran(from, to, coarser[gran]!) : { from, to }) }, false)} className="text-brand-300 hover:underline">Показать «{GRAN.find((x) => x.id === coarser[gran])!.label}»</button>}
-              </div>
             )}
             {/* как в «Проверке цен»: таблица прокручивается в своём окне (высота — остаток экрана, boxH; до первого замера 70vh),
                 шапка колонок прилипает — плитки и фильтры сверху остаются на месте */}
             <div ref={tableBoxRef} style={{ maxHeight: boxH ?? undefined }} onScroll={(e) => { const el = e.currentTarget; if (visible.length > limit && el.scrollTop + el.clientHeight > el.scrollHeight - 300) setLimit((n) => n + 200) }} className={`overflow-auto rounded-lg border border-ink-700/50 ${boxH ? '' : 'max-h-[70vh]'}`}>
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-ink-850"><tr className="text-left text-xs text-fg-500 [&>th]:shadow-[inset_0_-1px_0_rgb(var(--brand-500)/0.2)]">
-                  <th className="py-2 pl-2 pr-2">Позиция</th><th className="pr-2">Точка</th>
+                  <th className="sticky left-0 z-[2] bg-ink-850 py-2 pl-2 pr-2">Позиция</th><th className="pr-2">Точка</th>
                   {shownBuckets.map((b) => <th key={b.key} title={b.label} className="pr-2 text-right whitespace-nowrap">{b.label.replace(/^([А-Яа-я]{3})[А-Яа-я]* (\d{4})$/, '$1 $2').replace(/^Нед\. с (\d{2}\.\d{2})\.\d{4}$/, 'нед. $1').replace(/^(\d{2}\.\d{2})\.\d{4}$/, '$1')}</th>)}
                   <th className="pr-2 text-right whitespace-nowrap" title="Как изменилась цена последней закупки по сравнению с предпоследней закупкой этой позиции">Δ <span className="text-[10px] font-normal text-fg-600">(последний к предпоследнему)</span></th>
                 </tr></thead>
@@ -450,7 +447,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                     <Fragment key={p.key}>
                     <tr tabIndex={0} aria-expanded={openKey === p.key} onClick={() => setOpenKey((k) => (k === p.key ? '' : p.key))} onKeyDown={(e) => { if (e.key === 'Enter') setOpenKey((k) => (k === p.key ? '' : p.key)) }}
                       title="Нажмите, чтобы увидеть каждую поставку" className={`cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-ink-800/40 ${openKey === p.key || (p.key === selKey && p.product === product) ? 'bg-brand-500/10' : ''}`}>
-                      <td className="max-w-[170px] py-2 pl-2 pr-2"><div className="flex min-w-0 items-start gap-1"><IChevron width={13} height={13} className={`mt-1 shrink-0 text-fg-500 transition-transform ${openKey === p.key ? 'rotate-90 text-brand-300' : ''}`} /><div className="min-w-0"><div className="truncate font-medium text-fg-100" title={p.product}>{p.product}</div><div className="truncate text-xs text-fg-500" title={`${p.supplier}${p.pack ? ' · ' + p.pack : ''}`}>{p.supplier}{p.pack ? ` · ${p.pack}` : ''}</div></div></div></td>
+                      <td className="sticky left-0 z-[1] max-w-[170px] bg-ink-850 py-2 pl-2 pr-2"><div className="flex min-w-0 items-start gap-1"><IChevron width={13} height={13} className={`mt-1 shrink-0 text-fg-500 transition-transform ${openKey === p.key ? 'rotate-90 text-brand-300' : ''}`} /><div className="min-w-0"><div className="truncate font-medium text-fg-100" title={p.product}>{p.product}</div><div className="truncate text-xs text-fg-500" title={`${p.supplier}${p.pack ? ' · ' + p.pack : ''}`}>{p.supplier}{p.pack ? ` · ${p.pack}` : ''}</div></div></div></td>
                       <td className="max-w-[90px] truncate pr-2" title={venueLabel(p.restaurant)}>{venueLabel(p.restaurant)}</td>
                       {shownBuckets.map((b) => {
                         const c = p.cells.get(b.key)
@@ -461,7 +458,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                       })}
                       <td className={`pr-2 whitespace-nowrap text-right tabular-nums ${tone}`}>{p.stepPct == null ? '—' : <>{pct(p.stepPct)}<div className="text-xs opacity-80">{signedMoney(p.stepAbs ?? 0)}</div></>}</td>
                     </tr>
-                    {openKey === p.key && <tr><td colSpan={shownBuckets.length + 3} className="pb-3 pt-1"><PositionDrill key={gran} p={p} gran={gran} onChart={() => openPosition(p)} /></td></tr>}
+                    {openKey === p.key && <tr><td colSpan={shownBuckets.length + 3} className="pb-3 pt-1"><div className="sticky left-0" style={{ width: boxW ? boxW - 2 : undefined }}><PositionDrill key={gran} p={p} gran={gran} onChart={() => openPosition(p)} /></div></td></tr>}
                     </Fragment>)
                 })}</tbody>
               </table>
@@ -567,15 +564,17 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
 
 
 /** Плитка итога: как в «Проверке цен», но с цветной полоской слева и пояснением под числом. */
-function DynStat({ label, value, hint, tone, delay = 0 }: { label: string; value: string; hint: string; tone: 'slate' | 'bad' | 'good'; delay?: number }) {
+/** плитка итогов — она же фильтр таблицы (4.12.2026: чипы «Все / Выросла / Снизилась» над таблицей убраны, выбор — по плитке) */
+function DynStat({ label, value, hint, tone, delay = 0, active = false, onClick }: { label: string; value: string; hint: string; tone: 'slate' | 'bad' | 'good'; delay?: number; active?: boolean; onClick?: () => void }) {
   const val = tone === 'bad' ? 'text-bad' : tone === 'good' ? 'text-good' : 'text-fg-50'
   const bar = tone === 'bad' ? 'bg-bad' : tone === 'good' ? 'bg-good' : 'bg-fg-600'
   return (
-    <div className="card card-hover animate-fade-up relative overflow-hidden py-3 pl-5 pr-4" style={{ animationDelay: `${delay}ms` }}>
+    <button type="button" onClick={onClick} aria-pressed={active} title={active ? 'Выбрано — показано в таблице' : 'Показать в таблице'}
+      className={`card card-hover animate-fade-up relative overflow-hidden py-3 pl-5 pr-4 text-left transition-colors ${active ? 'ring-2 ring-brand-500/70' : ''}`} style={{ animationDelay: `${delay}ms` }}>
       <span className={`absolute inset-y-3 left-0 w-1 rounded-r-full ${bar}`} />
       <div className="text-[11px] text-fg-500">{label}</div>
       <div className={`mt-1 text-lg font-bold tabnum ${val}`}>{value}</div>
       <div title={hint} className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-fg-500">{hint}</div>
-    </div>
+    </button>
   )
 }
