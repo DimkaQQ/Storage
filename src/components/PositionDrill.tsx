@@ -13,9 +13,7 @@ import { money, signedMoney, pct, fmt } from '../lib/data'
  * следующий уровень (месяц → недели → дни), путь «Все › Ноябрь 2026 › Нед. с 02.11» — назад; переключатель уровня сразу до «Дней».
  * Плитки и график считаются по тому, во что провалились.
  */
-const LEVELS: Granularity[] = ['day', 'week', 'month', 'quarter', 'halfyear', 'year'] // от мелкого к крупному
 const LEVEL_LABEL: Record<Granularity, string> = { day: 'Дни', week: 'Недели', month: 'Месяцы', quarter: 'Кварталы', halfyear: 'Полугодия', year: 'Годы' }
-const FINER: Record<Granularity, Granularity> = { year: 'month', halfyear: 'month', quarter: 'month', month: 'week', week: 'day', day: 'day' }
 const WD = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб']
 const MON = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
 const dayLabel = (d: Delivery) => {
@@ -33,7 +31,9 @@ const tone = (x: number | null) => (x == null ? 'text-fg-500' : x > FLAT_EPS ? '
 export default function PositionDrill({ p, gran, onChart }: { p: Position; gran: Granularity; onChart: () => void }) {
   const all = p.deliveries
   const [trail, setTrail] = useState<{ g: Granularity; key: string; label: string }[]>([]) // куда провалились
-  const [level, setLevel] = useState<Granularity>(gran)                                  // что перечисляем в таблице
+  // уровни раскрытия — только «Месяцы · Дни» (4.12.2026, решение заказчика: недели/кварталы здесь лишние); детализация страницы «по дням» — сразу дни
+  const start: Granularity = gran === 'day' ? 'day' : 'month'
+  const [level, setLevel] = useState<Granularity>(start)                                 // что перечисляем в таблице
   const inPath = (x: Delivery) => trail.every((s) => bucketOf(x.start, s.g).key === s.key)
   const d = useMemo(() => all.filter(inPath), [all, trail]) // eslint-disable-line react-hooks/exhaustive-deps
   const prevOf = useMemo(() => new Map(all.map((x, i) => [x, i ? all[i - 1] : null] as const)), [all]) // прошлая поставка — по всей истории
@@ -53,9 +53,9 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
     })
     return arr.filter((g) => g.items.length > 0).reverse() // свежие сверху
   }, [all, level, trail]) // eslint-disable-line react-hooks/exhaustive-deps
-  const deeper = LEVELS.slice(0, LEVELS.indexOf(trail.length ? FINER[trail[trail.length - 1].g] : gran) + 1).reverse() // доступные уровни: от текущего до дней
-  const open = (g: { key: string; label: string }) => { setTrail((ps) => [...ps, { g: level, key: g.key, label: g.label }]); setLevel(FINER[level]) }
-  const back = (n: number) => { const ps = trail.slice(0, n); setTrail(ps); setLevel(n ? FINER[ps[n - 1].g] : gran) }
+  const deeper: Granularity[] = trail.length ? [] : ['month', 'day'] // переключатель — только на верхнем уровне; внутри месяца — его дни
+  const open = (g: { key: string; label: string }) => { setTrail((ps) => [...ps, { g: level, key: g.key, label: g.label }]); setLevel('day') }
+  const back = (n: number) => { setTrail(trail.slice(0, n)); setLevel(n ? 'day' : start) }
   const stats = useMemo(() => {
     let qty = 0, sum = 0, min = Infinity, max = -Infinity, jumps = 0
     d.forEach((x, i) => { qty += x.qty; sum += x.sum; min = Math.min(min, x.unit); max = Math.max(max, x.unit); if (i && Math.abs(x.unit / d[i - 1].unit - 1) > FLAT_EPS) jumps++ })
@@ -65,7 +65,7 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
   const reloadable = noDays.some((p) => /^\d{4}-\d{2}$/.test(p)) // помочь может только перезагрузка месяца; у старых отрезков дат дней нет
   const last = d[d.length - 1]
   // путь опустел (сменили период страницы, а строка осталась открытой) — возвращаемся к «Все поставки», а не пустой блок
-  useEffect(() => { if (!d.length && trail.length) { setTrail([]); setLevel(gran) } }, [d.length, trail.length, gran])
+  useEffect(() => { if (!d.length && trail.length) { setTrail([]); setLevel(start) } }, [d.length, trail.length, start])
   if (!last) return null
 
   // график: точки по порядку поставок (плана в «Динамике цен» нет с 4.12.2026 — решение заказчика)
@@ -168,7 +168,7 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
                 const items = g.items
                 const step = g.prevAvg ? g.avg / g.prevAvg - 1 : null
                 return (
-                  <tr key={g.key} onClick={() => open(g)} title={`Открыть: ${g.label} — ${LEVEL_LABEL[FINER[level]].toLowerCase()}`} className="cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-brand-500/[0.06]">
+                  <tr key={g.key} onClick={() => open(g)} title={`Открыть: ${g.label} — дни`} className="cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-brand-500/[0.06]">
                     <td className="py-2 pl-3 pr-2 whitespace-nowrap font-medium text-fg-100"><span className="inline-flex items-center gap-1.5"><IChevron width={12} height={12} className="text-brand-300" />{g.label}</span></td>
                     <td className="pr-2 text-right tabular-nums">{items.length}</td>
                     <td className="pr-2 text-right tabular-nums">{q3(g.qty)}</td>
