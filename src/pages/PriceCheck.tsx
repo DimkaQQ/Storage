@@ -488,7 +488,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
             {moneyMode ? 'Общ. сумма закупки' : 'тенге за 1кг'}
           </button>
           {/* даты загрузки из iiko (только «Свои даты», подтверждение «ОК»): что загрузит «Обновить iiko»; месяц в шапке переходит на месяц этих дат */}
-          <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={chooseLoadPeriod} only="days" compact prefix="Период загрузки:" applyLabel="ОК"
+          <PeriodPicker periods={periods} value={loadPeriod ?? periodKey} onChange={chooseLoadPeriod} only="days" compact prefix="Выбрать период:" applyLabel="ОК"
             title={`За какие даты загрузить данные из iiko кнопкой «Обновить iiko»: ${periodTitle(loadPeriod ?? periodKey)}. Месяц проверки в шапке переключится на месяц этих дат.`} />
             <button onClick={runUpdate} disabled={syncing} title={`Обновить iiko: ${city || 'все города'}, ${periodTitle(loadPeriod ?? periodKey)}. Только закупки из iiko (матрица из Google-таблицы обновляется в «Сохранении матрицы»). Даты — слева, город и месяц проверки — в шапке.`}
               className="btn h-10 shrink-0 whitespace-nowrap bg-brand-500 text-white hover:bg-brand-600 disabled:opacity-60">
@@ -749,7 +749,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
               )})}
             </tbody>
           </table>
-          {shown.length === 0 && <div className="py-12 text-center text-sm text-fg-500">{noData ? 'За этот период данных ещё нет — выберите «Период загрузки» и нажмите «Обновить iiko», чтобы загрузить закупки.' : 'Ничего не найдено по заданным фильтрам.'}</div>}
+          {shown.length === 0 && <div className="py-12 text-center text-sm text-fg-500">{noData ? 'За этот период данных ещё нет — выберите даты в «Выбрать период» и нажмите «Обновить iiko», чтобы загрузить закупки.' : 'Ничего не найдено по заданным фильтрам.'}</div>}
           {/* Невидимый сентинел для автоподгрузки по скроллу — рендерится, только
               пока есть что ещё подгружать, иначе IntersectionObserver продолжал
               бы наблюдать несуществующий "низ списка" без всякой нужды. */}

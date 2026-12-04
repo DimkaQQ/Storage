@@ -6,7 +6,8 @@ import { IClock, IChevron } from './icons'
  * «Динамика цен»: детализация и период — ОДИН выбор (2 декабря 2026, решение заказчика: раньше «По кварталам» и даты
  * «с 01.09 по 30.11» жили отдельно, и было непонятно, что показано). Сверху вкладки Дни · Недели · Месяцы · Кварталы ·
  * Полугодия · Годы, под ними календарь ИМЕННО этих единиц: дни месяца, сетка месяцев, 4 квартала, 2 полугодия, годы.
- * Клик сразу применяется: первый — одна единица, второй — отрезок от первой до второй (как календарь дат у «Обновить iiko»).
+ * Клики меняют только черновик (первый — одна единица, второй — отрезок), применяет кнопка «ОК», «Отменить» и клик мимо — закрыть
+ * без изменений (4 декабря 2026, решение заказчика: «как в iiko»). Быстрый выбор применяется сразу.
  * Смена вкладки сразу переводит выбранный отрезок в целые единицы новой детализации. Точка — за эту единицу есть загруженные данные.
  */
 const MONTHS_S = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек']
@@ -75,20 +76,23 @@ export function rangeTitle(from: string, to: string, g: Granularity): string {
   return `${unitLabel(a, g, !sameYear || g === 'year')} – ${unitLabel(b, g)}`
 }
 
-export default function DynamicsPeriodPicker({ gran, from, to, loaded, onChange }: {
+export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0, loaded, onChange }: {
   gran: Granularity; from: string; to: string
   /** загруженные периоды [начало, конец] — для отметок «есть данные» */
   loaded: [string, string][]
   onChange: (v: { gran: Granularity; from: string; to: string }) => void
 }) {
   const [open, setOpen] = useState(false)
+  // черновик выбора: пока окно открыто, клики меняют его, а не страницу; «ОК» — применить
+  const [draft, setDraft] = useState({ gran: gran0, from: from0, to: to0 })
+  const { gran, from, to } = open ? draft : { gran: gran0, from: from0, to: to0 }
   const box = useRef<HTMLDivElement>(null)
   const anchor = useRef<string | null>(null) // первый клик отрезка (начало единицы); второй клик закрывает отрезок
   const [, force] = useState(0)
   const today = todayStr()
   const [viewY, setViewY] = useState(+((to || today).slice(0, 4)))
   const [viewM, setViewM] = useState(+((to || today).slice(5, 7))) // для дней/недель — месяц календаря
-  useEffect(() => { if (open) { const d = to || today; setViewY(+d.slice(0, 4)); setViewM(+d.slice(5, 7)); anchor.current = null } }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open) { setDraft({ gran: gran0, from: from0, to: to0 }); const d = to0 || today; setViewY(+d.slice(0, 4)); setViewM(+d.slice(5, 7)); anchor.current = null } }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!open) return
     const h = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false) }
@@ -101,7 +105,7 @@ export default function DynamicsPeriodPicker({ gran, from, to, loaded, onChange 
 
   const pick = (d: string) => {
     const [a, b] = unitOf(d, gran)
-    if (anchor.current == null) { anchor.current = a; onChange({ gran, from: a, to: b }) }
+    if (anchor.current == null) { anchor.current = a; setDraft({ gran, from: a, to: b }) }
     else {
       let x = anchor.current < a ? anchor.current : a
       const yEnd = anchor.current < a ? b : unitOf(anchor.current, gran)[1]
@@ -110,7 +114,7 @@ export default function DynamicsPeriodPicker({ gran, from, to, loaded, onChange 
       for (let i = 1; i < PICK_MAX[gran] && start > x; i++) start = unitOf(shift(start, -1), gran)[0]
       if (start > x) x = start
       anchor.current = null
-      onChange({ gran, from: x, to: yEnd })
+      setDraft({ gran, from: x, to: yEnd })
     }
     force((n) => n + 1)
   }
@@ -118,20 +122,20 @@ export default function DynamicsPeriodPicker({ gran, from, to, loaded, onChange 
   // и не больше MAX_UNITS единиц (кварталы → дни дали бы 180 колонок): тогда берём последние, заканчивая концом отрезка
   const setGran = (g: Granularity) => {
     anchor.current = null
-    onChange(from && to ? { gran: g, ...changeGran(from, to, g) } : { gran: g, from, to })
+    setDraft(from && to ? { gran: g, ...changeGran(from, to, g) } : { gran: g, from, to })
   }
   const quick = (n: number) => { // последние n единиц, заканчивая той, где последние данные (или сегодня)
     const lastData = loaded.reduce((m, [, e]) => (e > m ? e : m), '') || today
     let a = unitOf(lastData, gran)[0]
     for (let i = 1; i < n; i++) a = unitOf(shift(a, -1), gran)[0]
     anchor.current = null
-    onChange({ gran, from: a, to: unitOf(lastData, gran)[1] })
+    onChange({ gran, from: a, to: unitOf(lastData, gran)[1] }); setOpen(false)
   }
   const allLoaded = () => {
     if (!loaded.length) return
     const a = loaded.reduce((m, [s]) => (s < m ? s : m), loaded[0][0]), b = loaded.reduce((m, [, e]) => (e > m ? e : m), loaded[0][1])
     anchor.current = null
-    onChange({ gran, ...snapRange(a, b, gran) })
+    onChange({ gran, ...snapRange(a, b, gran) }); setOpen(false)
   }
   const QUICK: Record<Granularity, [number, string][]> = {
     day: [[7, '7 дней'], [14, '14 дней'], [31, '31 день']], week: [[4, '4 недели'], [8, '8 недель'], [13, '13 недель']],
@@ -206,14 +210,15 @@ export default function DynamicsPeriodPicker({ gran, from, to, loaded, onChange 
     grid = <div className="grid grid-cols-3 gap-1.5">{Array.from({ length: ty - first + 1 }, (_, i) => first + i).map((y) => { const [a, b] = unitOf(ymd(y, 1, 1), 'year'); return cell(a, String(y), a, b, 'h-11') })}</div>
   }
 
-  const tab = GRAN_TABS.find((t) => t.id === gran)!
+  const tab = GRAN_TABS.find((t) => t.id === gran0)!
+  const apply = () => { if (draft.from && draft.to) onChange(draft); setOpen(false) }
   return (
     <div ref={box} className="relative min-w-[200px] shrink">
-      <button type="button" onClick={() => setOpen((v) => !v)} title={`Период и детализация: ${tab.plural}, ${rangeTitle(from, to, gran)}`}
+      <button type="button" onClick={() => { if (!open) setDraft({ gran: gran0, from: from0, to: to0 }); setOpen((v) => !v) }} title={`Период и детализация: ${tab.plural}, ${rangeTitle(from0, to0, gran0)}`}
         className={`flex h-10 w-full min-w-0 items-center gap-2 rounded-lg border bg-ink-900/60 px-3 text-sm text-fg-100 hover:border-ink-500 ${open ? 'border-brand-500' : 'border-ink-600'}`}>
         <IClock width={15} height={15} className="hidden shrink-0 text-fg-500 xl:block" />
-        <span className="shrink-0 text-fg-400">{tab.label}:</span>
-        <span className="min-w-0 truncate font-medium">{rangeTitle(from, to, gran)}</span>
+        <span className="shrink-0 text-fg-400">Выбрать период:</span>
+        <span className="min-w-0 truncate font-medium">{rangeTitle(from0, to0, gran0)}</span>
         <IChevron width={13} height={13} className={`ml-auto shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
       {open && (
@@ -232,6 +237,10 @@ export default function DynamicsPeriodPicker({ gran, from, to, loaded, onChange 
               {QUICK[gran].map(([n, l]) => <button key={l} type="button" onClick={() => quick(n)} className="rounded-md border border-ink-600 px-2 py-1 text-xs text-fg-300 hover:border-brand-500/50 hover:text-fg-50">Последние {l}</button>)}
               <button type="button" onClick={allLoaded} disabled={!loaded.length} className="rounded-md border border-ink-600 px-2 py-1 text-xs text-fg-300 hover:border-brand-500/50 hover:text-fg-50 disabled:opacity-40">Все загруженные</button>
             </div>
+          </div>
+          <div className="mt-3 flex justify-end gap-2 border-t border-ink-700/60 pt-2.5">
+            <button type="button" onClick={() => setOpen(false)} className="h-9 rounded-lg border border-ink-600 px-4 text-sm text-fg-300 hover:bg-ink-800">Отменить</button>
+            <button type="button" onClick={apply} disabled={!draft.from || !draft.to} title={`${GRAN_TABS.find((t) => t.id === draft.gran)!.label}: ${rangeTitle(draft.from, draft.to, draft.gran)}`} className="h-9 rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-400 disabled:opacity-40">ОК</button>
           </div>
         </div>
       )}
