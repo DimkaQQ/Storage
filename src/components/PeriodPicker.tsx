@@ -91,6 +91,19 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
   // замок на месяце: сохранённая матрица действует на месяц — снимок самого месяца или своих дат, захватывающих его 1-е число
   const fixedIn = (month: string) => snaps.some((x) => { const b = boundsOf(x.period); return !!b && b.a <= `${month}-01` && `${month}-01` <= b.b && (x.tab ? x.fixed : (x.fixedTargets?.length ?? 0) > 0) })
 
+  // что сохранено в «Сохранении матрицы» и задевает этот месяц — для подсказки при наведении (4.12.2026, решение заказчика:
+  // «при наведении показывать, за какое время сохранена матрица», например «1 дек – 4 дек 2026 · Алматы»)
+  const savedIn = (month: string): string[] => {
+    const a = `${month}-01`, b = `${month}-${pad(lastDay(+month.slice(0, 4), +month.slice(5, 7)))}`
+    const CITY: Record<string, string> = { almaty: 'Алматы', astana: 'Астана' }
+    return snaps
+      .filter((x) => { const s = boundsOf(x.period); return !!s && s.a <= b && s.b >= a && (x.tab ? x.fixed : (x.fixedTargets?.length ?? 0) > 0) })
+      .sort((x, y) => x.period.localeCompare(y.period))
+      .map((x) => `${MONTH_RE.test(x.period) ? 'весь месяц' : periodTitle(x.period)} · ${x.tab ? x.tab : (x.fixedTargets ?? []).map((c) => CITY[c] ?? c).join(', ')}`)
+  }
+  const [hoverMonth, setHoverMonth] = useState<string | null>(null)
+  useEffect(() => { setHoverMonth(null) }, [open, year]) // закрыли/открыли или сменили год — снова легенда, а не карточка прошлого месяца
+
   const pick = (p: string) => { onChange(p); setOpen(false) }
   // календарь дней
   const vy = +view.slice(0, 4), vm = +view.slice(5, 7)
@@ -154,8 +167,7 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
                   const k = `${year}-${pad(i + 1)}`
                   const future = k > thisMonth, on = value === k, isLoaded = loaded.has(k), isFixed = fixedIn(k)
                   return (
-                    <button key={k} disabled={future} onClick={() => pick(k)}
-                      title={future ? '' : `${MONTHS[i]} ${year}: ${isLoaded ? 'данные из iiko загружены' : 'данные из iiko ещё не загружены'}${isFixed ? ', матрица записана' : ''}`}
+                    <button key={k} disabled={future} onClick={() => pick(k)} onMouseEnter={() => setHoverMonth(k)} onMouseLeave={() => setHoverMonth((h) => (h === k ? null : h))}
                       className={`relative flex h-11 flex-col items-center justify-center rounded-lg border text-sm transition-colors disabled:cursor-default disabled:opacity-30 ${on ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-700 text-fg-200 hover:border-ink-500 hover:bg-ink-800'}`}>
                       <span>{n}</span>
                       <span className="mt-1 flex h-3 items-center justify-center gap-1 leading-none">
@@ -166,10 +178,23 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
                   )
                 })}
               </div>
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-500">
-                <span className="flex items-center gap-1"><span className="h-2 w-2 shrink-0 rounded-full bg-good" />данные из iiko загружены</span>
-                {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><span className="inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-full bg-warn text-[rgb(var(--ink-850))]"><ILock className="block" width={8} height={8} strokeWidth={2.8} /></span>матрица записана</span>}
-              </div>
+              {hoverMonth ? (() => {
+                const saved = MATRIX_SNAPSHOTS ? savedIn(hoverMonth) : []
+                return (
+                  <div className="mt-2 rounded-lg border border-ink-700 bg-ink-900/70 px-2.5 py-2 text-[11px] leading-snug text-fg-400">
+                    <div className="font-semibold text-fg-100">{MONTHS[+hoverMonth.slice(5, 7) - 1]} {hoverMonth.slice(0, 4)}</div>
+                    <div>{loaded.has(hoverMonth) ? 'Данные из iiko загружены' : 'Данные из iiko ещё не загружены'}</div>
+                    {MATRIX_SNAPSHOTS && (saved.length
+                      ? <div className="mt-0.5"><span className="text-warn">Матрица сохранена:</span>{saved.map((s) => <div key={s} className="text-fg-200">{s}</div>)}</div>
+                      : <div>Матрица не сохранена — цены из общей матрицы</div>)}
+                  </div>
+                )
+              })() : (
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-500">
+                  <span className="flex items-center gap-1"><span className="h-2 w-2 shrink-0 rounded-full bg-good" />данные из iiko загружены</span>
+                  {MATRIX_SNAPSHOTS && <span className="flex items-center gap-1"><span className="inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-full bg-warn text-[rgb(var(--ink-850))]"><ILock className="block" width={8} height={8} strokeWidth={2.8} /></span>матрица записана</span>}
+                </div>
+              )}
             </div>
           ) : (
             <div className="p-3">
