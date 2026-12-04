@@ -69,7 +69,7 @@ export default function App() {
   })
   // Город — только в Проверке цен: сужает и список точек, и таблицу (город точки — Справочники → Точки)
   const [cityPricecheck, setCityPricecheck] = useState<string | null>(null)
-  const { rows: allRows, period, periodKey, periods, setPeriod, restaurants, matchingIsStale, matrixPriceLabel, saveError, datasetPartial, setAllPeriods, catalogChanges } = useEdits()
+  const { rows: allRows, period, periodKey, periods, setPeriod, restaurants, matchingIsStale, matrixPriceLabel, saveError, datasetPartial, setAllPeriods, catalogChanges, allPeriodsMode } = useEdits()
   // Справочники — база названий и привязок: месяц там ни при чём. Пока открыта эта страница, весь набор данных — закупки ВСЕХ загруженных
   // месяцев и обоих городов; уходим со страницы — возвращается открытый месяц. (Страницы остаются смонтированными, поэтому следим за page.)
   useEffect(() => { setAllPeriods(page === 'data') }, [page, setAllPeriods])
@@ -101,7 +101,12 @@ export default function App() {
     const rows = applySlice(allRows, categoryByPage.pricecheck, scopeByPage.pricecheck)
     return cityPricecheck ? rows.filter((x) => x.city === cityPricecheck) : rows
   }, [allRows, categoryByPage.pricecheck, scopeByPage.pricecheck, cityPricecheck])
-  const openIssues = useMemo(() => summarize(allRows).openIssues, [allRows])
+  // Значок у «Проверки цен» — по ОТКРЫТОМУ месяцу. В Справочниках провайдер держит закупки всех месяцев сразу — там число не
+  // пересчитываем (оставляем последнее), иначе значок прыгал 27 → 5194 → 27 при каждом заходе в Справочники.
+  const openIssuesNow = useMemo(() => summarize(allRows).openIssues, [allRows])
+  const openIssuesRef = useRef(openIssuesNow)
+  if (page !== 'data' && !allPeriodsMode) openIssuesRef.current = openIssuesNow
+  const openIssues = openIssuesRef.current
 
   // Пикеры в шапке читают/пишут состояние ТЕКУЩЕЙ открытой вкладки.
   const activePage: 'dashboard' | 'pricecheck' = page === 'pricecheck' ? 'pricecheck' : 'dashboard'

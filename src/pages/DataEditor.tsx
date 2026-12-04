@@ -686,6 +686,10 @@ export default function DataEditor() {
       </div>
 
       <Section title={undefined} right={undefined}>
+        {/* пока не пришли закупки и матрица ВСЕХ месяцев — не показываем полусобранные списки и счётчики (они «скакали») */}
+        {!allPeriodsLoaded ? (
+          <div className="py-16 text-center text-sm text-fg-500">Загружаю закупки и матрицу всех месяцев…</div>
+        ) : (<>
         {/* вкладки · точка · фильтр · поиск — всегда одна строка, точка — постоянной ширины и на одном месте на всех вкладках */}
         <div className="mb-3 flex flex-nowrap items-center gap-2">
             <div className="flex shrink-0 gap-1 rounded-lg bg-ink-800/70 p-1">
@@ -1008,6 +1012,7 @@ export default function DataEditor() {
             <button onClick={() => setLimit((l) => l + 100)} className="btn text-brand-300 hover:text-brand-200">Показать ещё ({fmt(total - shown.length)})</button>
           </div>
         )}
+        </>)}
       </Section>
 
       <UnsavedBar count={catalogChanges.length} saving={savingCatalog} onReview={() => setReviewOpen(true)}
