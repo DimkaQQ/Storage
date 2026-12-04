@@ -591,6 +591,11 @@ export default function DataEditor() {
     if (keep.length) setSupplierLinks([...replaced, ...stale, ...keep])
     setFieldRev((n) => n + 1) // поле перерисовывается по факту записанного (отменили — снова старое значение)
   }
+  // очистили поле одного написания — снимаем привязки только этой компании iiko у поставщика (во всех его точках строки)
+  const unlinkCompany = (s: MatrixSupplier, raw: string) => {
+    const items = s.links.filter((l) => norm(l.raw) === norm(raw)).map((l) => ({ key: l.key, value: null as SupplierLink | null }))
+    if (items.length) setSupplierLinks(items)
+  }
   const [fieldRev, setFieldRev] = useState(0)
   const [addingFor, setAddingFor] = useState<string | null>(null) // строка, где открыто поле «ещё одно написание»
 
@@ -812,8 +817,9 @@ export default function DataEditor() {
             <thead className="sticky top-0 z-10 bg-ink-850">
               {tab === 'suppliers' ? (
                 <tr>
-                  <th className="th w-[40%]">Поставщик из матрицы <InfoTip text="Все поставщики из матрицы (Google-таблицы). Новый поставщик в таблице появится здесь после «Обновить матрицу»." /></th>
-                  <th className="th w-[60%]">Компания из iiko <InfoTip text="Как этот поставщик называется в закупках iiko. Выберите из списка — привязка запишется во все точки, где поставщик есть в матрице (или только в выбранную точку). Очистить поле — отвязать; «+N» — привязано ещё несколько написаний. Сохраняется кнопкой «Сохранить» внизу." /></th>
+                  <th className="th w-[38%]">Поставщик из матрицы <InfoTip text="Все поставщики из матрицы (Google-таблицы). Новый поставщик в таблице появится здесь после «Обновить матрицу»." /></th>
+                  <th className="th">Компания из iiko <InfoTip text="Как этот поставщик называется в закупках iiko. Выберите из списка — привязка запишется во все точки, где поставщик есть в матрице (или только в выбранную точку). Если в накладных компания записана по-разному — у каждого написания своё поле («+» — добавить ещё одно); очистить поле — отвязать это написание. Сохраняется кнопкой «Сохранить» внизу." /></th>
+                  <th className="th w-[96px]" />
                 </tr>
               ) : tab === 'products' ? (
                 <tr>
@@ -845,55 +851,58 @@ export default function DataEditor() {
                           {changedBar(sChanges.length > 0)}
                           <span className="flex min-w-0 items-center gap-2">
                             <IStore width={14} height={14} className="shrink-0 text-fg-600" /><HoverName text={s.canon} lines={2} className="font-medium text-fg-100" />
-                            {/* ссылка, а не <button>: переход должен работать и в «только просмотр» (fieldset disabled гасит кнопки) */}
-                            <a
-                              href="#" role="button"
-                              onClick={(e) => { e.preventDefault(); setTab('products'); setQ(s.canon); setLimit(60) }}
-                              title="Товары этого поставщика в матрице"
-                              className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-brand-300 hover:bg-brand-500/10"
-                            >
-                              Товары →
-                            </a>
                           </span>
                         </td>
                         <td className="td">
-                          {/* одно поле, как у товаров: выбрать компанию из iiko, сменить на другую, очистить — отвязать */}
-                          <div className="flex items-center gap-1.5">
-                            <ProductLabelSuggest
-                              key={`${s.key}:${raws[0] ?? ''}:${fieldRev}`}
-                              value={raws[0] ?? ''}
-                              suggestions={iikoCompanyOptions}
-                              placeholder="Выберите компанию из iiko"
-                              matchOnly
-                              onCommit={(v) => {
-                                const next = v.trim()
-                                if (!next) { const items = s.links.map((l) => ({ key: l.key, value: null })); if (items.length) setSupplierLinks(items); setFieldRev((n) => n + 1) } // очистили — отвязать все написания
-                                else linkCompany(s, next, raws[0])
-                              }}
-                            />
-                            {raws.length > 1 && (
-                              <HoverTip text={`Ещё привязаны другие написания: ${raws.slice(1).join(', ')}`}>
-                                <span className="chip shrink-0 border-transparent bg-ink-700 text-[10px] text-fg-400">+{raws.length - 1}</span>
-                              </HoverTip>
-                            )}
-                            {!readOnly && raws.length > 0 && addingFor !== s.key && (
-                              <button onClick={() => setAddingFor(s.key)} className="shrink-0 rounded-md px-1.5 text-sm text-brand-300 hover:bg-brand-500/10" title="Добавить ещё одно написание этой компании из iiko (если в накладных она записана по-разному)">+</button>
+                          {/* каждое написание компании из iiko — своё поле: сменить или очистить (отвязать) можно любое */}
+                          <div className="flex flex-col gap-1.5">
+                            {(raws.length ? raws : ['']).map((r, i) => (
+                              <div key={`${r}:${i}`} className="flex items-center gap-1.5">
+                                <div className="min-w-0 max-w-md flex-1"><ProductLabelSuggest
+                                  key={`${s.key}:${r}:${fieldRev}`}
+                                  value={r}
+                                  suggestions={iikoCompanyOptions}
+                                  placeholder="Выберите компанию из iiko"
+                                  matchOnly
+                                  onCommit={(v) => {
+                                    const next = v.trim()
+                                    if (!next) { if (r) unlinkCompany(s, r); setFieldRev((n) => n + 1) } // очистили — отвязать только это написание
+                                    else linkCompany(s, next, r || undefined)
+                                  }}
+                                /></div>
+                                {!readOnly && i === 0 && raws.length > 0 && addingFor !== s.key ? (
+                                  <button onClick={() => setAddingFor(s.key)} className="w-6 shrink-0 rounded-md text-sm text-brand-300 hover:bg-brand-500/10" title="Добавить ещё одно написание этой компании из iiko (если в накладных она записана по-разному)">+</button>
+                                ) : (
+                                  <span className="w-6 shrink-0" />
+                                )}
+                              </div>
+                            ))}
+                            {!readOnly && addingFor === s.key && (
+                              <div className="flex items-center gap-1.5" onKeyDown={(e) => { if (e.key === 'Escape') setAddingFor(null) }}>
+                                <div className="min-w-0 max-w-md flex-1"><ProductLabelSuggest
+                                  key={`add:${s.key}:${fieldRev}`}
+                                  value=""
+                                  suggestions={iikoCompanyOptions}
+                                  placeholder="Ещё одно написание из iiko"
+                                  matchOnly
+                                  onCommit={(v) => { if (v.trim()) linkCompany(s, v.trim()); setAddingFor(null) }}
+                                /></div>
+                                <button onClick={() => setAddingFor(null)} className="w-6 shrink-0 text-fg-500 hover:text-fg-200" title="Закрыть">×</button>
+                              </div>
                             )}
                           </div>
-                          {!readOnly && addingFor === s.key && (
-                            <div className="mt-1.5 flex items-center gap-1.5" onKeyDown={(e) => { if (e.key === 'Escape') setAddingFor(null) }}>
-                              <ProductLabelSuggest
-                                key={`add:${s.key}:${fieldRev}`}
-                                value=""
-                                suggestions={iikoCompanyOptions}
-                                placeholder="Ещё одно написание из iiko"
-                                matchOnly
-                                onCommit={(v) => { if (v.trim()) linkCompany(s, v.trim()); setAddingFor(null) }}
-                              />
-                              <button onClick={() => setAddingFor(null)} className="shrink-0 text-fg-500 hover:text-fg-200" title="Закрыть">×</button>
-                            </div>
-                          )}
                           <ChangedMark refs={sChanges} />
+                        </td>
+                        <td className="td text-right">
+                          {/* ссылка, а не <button>: переход должен работать и в «только просмотр» (fieldset disabled гасит кнопки) */}
+                          <a
+                            href="#" role="button"
+                            onClick={(e) => { e.preventDefault(); setTab('products'); setQ(s.canon); setLimit(60) }}
+                            title="Товары этого поставщика в матрице"
+                            className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-brand-300 hover:bg-brand-500/10"
+                          >
+                            Товары →
+                          </a>
                         </td>
                       </tr>
                     )
