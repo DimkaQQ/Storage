@@ -858,7 +858,7 @@ export default function DataEditor() {
                           <div className="flex flex-col gap-1.5">
                             {(raws.length ? raws : ['']).map((r, i) => (
                               <div key={`${r}:${i}`} className="flex items-center gap-1.5">
-                                <div className="min-w-0 max-w-md flex-1"><ProductLabelSuggest
+                                <div className="min-w-0 max-w-[310px] flex-1"><ProductLabelSuggest
                                   key={`${s.key}:${r}:${fieldRev}`}
                                   value={r}
                                   suggestions={iikoCompanyOptions}
@@ -879,7 +879,7 @@ export default function DataEditor() {
                             ))}
                             {!readOnly && addingFor === s.key && (
                               <div className="flex items-center gap-1.5" onKeyDown={(e) => { if (e.key === 'Escape') setAddingFor(null) }}>
-                                <div className="min-w-0 max-w-md flex-1"><ProductLabelSuggest
+                                <div className="min-w-0 max-w-[310px] flex-1"><ProductLabelSuggest
                                   key={`add:${s.key}:${fieldRev}`}
                                   value=""
                                   suggestions={iikoCompanyOptions}
