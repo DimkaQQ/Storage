@@ -547,8 +547,8 @@ export default function DataEditor() {
   const supplierCounts = useMemo(() => ({ all: matrixSuppliers.length, nolink: matrixSuppliers.filter((s) => !s.links.length).length }), [matrixSuppliers])
   const suppliers = useMemo(() => {
     let list = needle ? matrixSuppliers.filter((s) => s.canon.toLowerCase().includes(needle) || s.links.some((l) => l.raw.toLowerCase().includes(needle))) : matrixSuppliers
-    if (sFilter === 'linked') list = list.filter((s) => s.links.length > 0)
-    if (sFilter === 'nolink') list = list.filter((s) => !s.links.length)
+    if (sFilter === 'linked') list = list.filter((s) => s.links.length > 0 || supplierChanged(s).length > 0) // несохранённые — на месте до «Сохранить»
+    if (sFilter === 'nolink') list = list.filter((s) => !s.links.length || supplierChanged(s).length > 0)
     if (sFilter === 'changed') list = list.filter((s) => supplierChanged(s).length > 0)
     return list
   }, [matrixSuppliers, needle, sFilter, changeIdx]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -629,8 +629,10 @@ export default function DataEditor() {
         (!!editorRestaurant || !excludedRestaurant.has(r.restaurant)) && !excludedName.has(r.matrixLabel) && !excludedPack.has(r.pack || '—'))
     }
     if (editorRestaurant) list = list.filter((r) => r.restaurant === editorRestaurant)
-    if (pFilter === 'named') list = list.filter((r) => rowIikoNames(r).primary !== '')
-    if (pFilter === 'noname') list = list.filter((r) => rowIikoNames(r).primary === '')
+    // строка с несохранённой правкой остаётся в «Записаны»/«Не записаны», пока не нажали «Сохранить» (иначе после Enter
+    // она сразу пропадала из списка — казалось, что запись ушла без сохранения)
+    if (pFilter === 'named') list = list.filter((r) => rowIikoNames(r).primary !== '' || changeIdx.tgt.has(rowTargetKey(r)))
+    if (pFilter === 'noname') list = list.filter((r) => rowIikoNames(r).primary === '' || changeIdx.tgt.has(rowTargetKey(r)))
     if (pFilter === 'changed') list = list.filter((r) => changeIdx.tgt.has(rowTargetKey(r)))
     return list
   }, [needle, pFilter, edits.productLinks, changeIdx, matrixRows, excludedRestaurant, excludedName, excludedPack, matchedRawNamesByKey, editorRestaurant])
