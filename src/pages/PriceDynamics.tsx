@@ -16,7 +16,7 @@ import DynamicsPeriodPicker, { snapRange, changeGran, rangeTitle } from '../comp
 interface Loaded { period: string; data: any; matching: any }
 
 const GRAN: { id: Granularity; label: string }[] = [{ id: 'day', label: 'По дням' }, { id: 'week', label: 'По неделям' }, { id: 'month', label: 'По месяцам' }, { id: 'quarter', label: 'По кварталам' }, { id: 'halfyear', label: 'По полугодиям' }, { id: 'year', label: 'По годам' }]
-const SORTS: { id: 'step' | 'impact' | 'total' | 'rest'; label: string }[] = [{ id: 'step', label: 'Рост цены, %' }, { id: 'impact', label: 'Переплата, ₸' }, { id: 'total', label: 'Рост за период, %' }, { id: 'rest', label: 'Точка А–Я' }]
+const SORTS: { id: 'step' | 'impact' | 'total' | 'rest'; label: string }[] = [{ id: 'step', label: 'Рост цены, %' }, { id: 'total', label: 'Рост за период, %' }, { id: 'rest', label: 'Точка А–Я' }]
 const coarser: Partial<Record<Granularity, Granularity>> = { day: 'week', week: 'month', month: 'quarter', quarter: 'halfyear', halfyear: 'year' } // следующая, более крупная детализация
 const MAX_COLS = 4 // столько периодов показываем в таблице; остальные — по кнопке «Все периоды» (иначе таблица шире экрана)
 
@@ -272,7 +272,6 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   }, [built, product, selKey, activeSup, venueLabel])
   const multi = series.length > 1
   const lines = series
-  const planSeries = selKey || series.length === 1 ? series[0] ?? null : null // план показываем у выбранной строки (или если позиция одна)
   useEffect(() => { setLimit(100); if (tableBoxRef.current) tableBoxRef.current.scrollTop = 0 }, [trend, sort, q, supSel, scope, gran, loaded])
   const shownBuckets = allCols ? built.buckets : built.buckets.slice(-MAX_COLS)
 
@@ -281,21 +280,21 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const exportExcel = async () => {
     const XLSX = await import('xlsx')
     const gl = GRAN.find((g) => g.id === gran)?.label.toLowerCase() ?? ''
-    const title = [`Динамика цен — ${rangeTitle(from, to, gran)} (${gl}). Цена — за единицу, средняя по объёму; «Переплата» = (цена − предыдущая) × последний объём`]
+    const title = [`Динамика цен — ${rangeTitle(from, to, gran)} (${gl}). Цена — за единицу, средняя по объёму; Δ — последняя цена к предпоследней`]
     const r2 = (n: number | null | undefined) => (n == null || !isFinite(n) ? '' : Math.round(n * 100) / 100)
     const pc = (n: number | null | undefined) => (n == null || !isFinite(n) ? '' : Math.round(n * 1000) / 10)
-    const head = ['Точка', 'Поставщик', 'Товар', 'Фасовка', ...built.buckets.map((b) => b.label), 'Изменение, %', 'Изменение, ₸', 'Переплата, ₸', 'План', 'К плану, %']
+    const head = ['Точка', 'Поставщик', 'Товар', 'Фасовка', ...built.buckets.map((b) => b.label), 'Δ, % (последний к предпоследнему)', 'Δ, ₸']
     const lines = visible.map((p) => [venueLabel(p.restaurant), p.supplier, p.product, p.pack, ...built.buckets.map((b) => r2(p.cells.get(b.key)?.fact)),
-      pc(p.stepPct), r2(p.stepAbs), r2(p.impact), r2(p.plan), pc(p.devPct)])
+      pc(p.stepPct), r2(p.stepAbs)])
     const ws = XLSX.utils.aoa_to_sheet([title, head, ...lines])
-    ws['!cols'] = [{ wch: 22 }, { wch: 24 }, { wch: 30 }, { wch: 12 }, ...built.buckets.map(() => ({ wch: 12 })), { wch: 12 }, { wch: 12 }, { wch: 13 }, { wch: 10 }, { wch: 11 }]
+    ws['!cols'] = [{ wch: 22 }, { wch: 24 }, { wch: 30 }, { wch: 12 }, ...built.buckets.map(() => ({ wch: 12 })), { wch: 16 }, { wch: 12 }]
     const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
-    const dHead = ['Точка', 'Поставщик', 'Товар', 'Фасовка', 'Дата', 'День недели', 'Кол-во', 'Сумма, ₸', 'Цена, ₸', 'К прошлой поставке, %', 'План', 'К плану, %']
+    const dHead = ['Точка', 'Поставщик', 'Товар', 'Фасовка', 'Дата', 'День недели', 'Кол-во', 'Сумма, ₸', 'Цена, ₸', 'К прошлой поставке, %']
     const dLines = visible.flatMap((p) => p.deliveries.map((d, i) => {
       const prev = i ? p.deliveries[i - 1] : null
       return [venueLabel(p.restaurant), p.supplier, p.product, p.pack, d.daily ? d.start : `${d.start} – ${d.end} (весь период)`,
         d.daily ? WD[new Date(d.start + 'T00:00:00Z').getUTCDay()] : '', r2(d.qty), r2(d.sum), r2(d.unit),
-        prev ? pc(d.unit / prev.unit - 1) : '', r2(d.plan), d.plan ? pc((d.unit - d.plan) / d.plan) : '']
+        prev ? pc(d.unit / prev.unit - 1) : '']
     }))
     const ws2 = XLSX.utils.aoa_to_sheet([title, dHead, ...dLines])
     ws2['!cols'] = [{ wch: 22 }, { wch: 24 }, { wch: 30 }, { wch: 12 }, { wch: 24 }, { wch: 6 }, { wch: 9 }, { wch: 11 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 10 }]
@@ -315,10 +314,8 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
       row['s' + i] = Math.round(p.fact * 100) / 100
       keys.set(p.key, row)
     } })
-    if (planSeries) for (const p of planSeries.points) { const row = keys.get(p.key); if (row && p.plan != null) row.__plan = Math.round(p.plan * 100) / 100 }
     return [...keys.values()].sort((a, b) => a.key.localeCompare(b.key))
-  }, [series, planSeries])
-  const hasPlan = chartData.some((r) => r.__plan != null)
+  }, [series])
   const pivotCols = useMemo(() => {
     const m = new Map<string, string>()
     series.forEach((srs) => srs.points.forEach((pt) => m.set(pt.key, pt.label)))
@@ -364,11 +361,10 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   return (
     <div className="space-y-5">
       {!blocking && built.positions.length > 0 && (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="grid grid-cols-3 gap-4">
           <DynStat delay={0} tone="slate" label="Позиций в выборке" value={String(base.length)} hint={`периодов: ${chosen.length}`} />
-          <DynStat delay={50} tone="bad" label="Цена выросла" value={String(counts.up)} hint={counts.up ? `переплата из-за роста ${money(counts.upSum)}` : 'нет роста'} />
-          <DynStat delay={100} tone="good" label="Цена снизилась" value={String(counts.down)} hint={counts.down ? `экономия из-за снижения ${money(-counts.downSum)}` : 'нет снижения'} />
-          <DynStat delay={150} tone="slate" label="Без изменений" value={String(counts.flat)} hint={counts.single + counts.stale ? `не сравниваем: ${counts.single} с одной закупкой, ${counts.stale} не покупали в последнем периоде` : 'изменение меньше 0,5%'} />
+          <DynStat delay={50} tone="bad" label="Цена выросла" value={String(counts.up)} hint={counts.up ? 'последняя цена выше предпоследней' : 'нет роста'} />
+          <DynStat delay={100} tone="good" label="Цена снизилась" value={String(counts.down)} hint={counts.down ? 'последняя цена ниже предпоследней' : 'нет снижения'} />
         </div>
       )}
 
@@ -419,8 +415,8 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
             right={built.buckets.length > MAX_COLS ? <button onClick={() => setAllCols((v) => !v)} className="btn border border-ink-700 bg-ink-900 text-fg-300 hover:bg-ink-800">{allCols ? `Только последние ${MAX_COLS}` : `Все периоды (${built.buckets.length})`}</button> : undefined}
           >
             <div className="mb-3 flex flex-wrap items-center gap-2">
-              <InfoTip text={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Изменение цены» — последняя цена по сравнению с предыдущей закупкой этой позиции · «Переплата» = (цена − предыдущая) × последний объём: плюс — потратили больше, минус — сэкономили · нажмите на строку — каждая поставка по датам`} />
-              {([['all', 'Все', base.length], ['up', 'Выросла', counts.up], ['down', 'Снизилась', counts.down], ['flat', 'Без изменений', counts.flat], ['single', 'Одна точка', counts.single], ['stale', 'Не в последнем периоде', counts.stale]] as const).map(([id, label, n]) => (
+              <InfoTip text={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Δ» — последняя цена по сравнению с предпоследней закупкой этой позиции · нажмите на строку — каждая поставка по датам`} />
+              {([['all', 'Все', base.length], ['up', 'Выросла', counts.up], ['down', 'Снизилась', counts.down]] as const).map(([id, label, n]) => (
                 <button key={id} onClick={() => setTrend(id)} className={`h-8 rounded-full border px-3 text-xs ${trend === id ? 'border-brand-500 bg-brand-500/20 text-fg-50' : 'border-ink-700 bg-ink-900 text-fg-300 hover:bg-ink-800'}`}>{label} <span className="text-fg-500">{n}</span></button>
               ))}
               <div className="ml-auto flex items-center gap-2 text-xs text-fg-400">Сортировать
@@ -446,7 +442,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                 <thead className="sticky top-0 z-10 bg-ink-850"><tr className="text-left text-xs text-fg-500 [&>th]:shadow-[inset_0_-1px_0_rgb(var(--brand-500)/0.2)]">
                   <th className="py-2 pl-2 pr-2">Позиция</th><th className="pr-2">Точка</th>
                   {shownBuckets.map((b) => <th key={b.key} title={b.label} className="pr-2 text-right whitespace-nowrap">{b.label.replace(/^([А-Яа-я]{3})[А-Яа-я]* (\d{4})$/, '$1 $2').replace(/^Нед\. с (\d{2}\.\d{2})\.\d{4}$/, 'нед. $1').replace(/^(\d{2}\.\d{2})\.\d{4}$/, '$1')}</th>)}
-                  <th className="pr-2 text-right" title="Как изменилась цена последней закупки по сравнению с предыдущей закупкой этой позиции">Изменение цены</th><th className="pr-2 text-right" title="Сколько потратили сверх (плюс) или сэкономили (минус) из-за смены цены, на последнем объёме">Переплата</th><th className="pr-2 text-right" title="Плановая цена; ниже — на сколько процентов цена выше (+) или ниже (−) плана">План</th>
+                  <th className="pr-2 text-right whitespace-nowrap" title="Как изменилась цена последней закупки по сравнению с предпоследней закупкой этой позиции">Δ <span className="text-[10px] font-normal text-fg-600">(последний к предпоследнему)</span></th>
                 </tr></thead>
                 <tbody>{visible.slice(0, limit).map((p) => {
                   const t = trendOf(p), tone = t === 'up' ? 'text-bad' : t === 'down' ? 'text-good' : 'text-fg-400'
@@ -461,13 +457,11 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                         if (!c) return <td key={b.key} className="pr-2 text-right text-fg-600">—</td>
                         const idx = p.keys.indexOf(b.key), pv = idx > 0 ? p.cells.get(p.keys[idx - 1])!.fact : null
                         const d = pv ? (c.fact - pv) / pv : 0
-                        return <td key={b.key} title={`${c.covers}${c.plan != null ? ` · план ${money(c.plan)}` : ''}`} className={`pr-2 text-right tabular-nums whitespace-nowrap ${d > FLAT_EPS ? 'text-bad' : d < -FLAT_EPS ? 'text-good' : ''}`}>{money(c.fact)}</td>
+                        return <td key={b.key} title={c.covers} className={`pr-2 text-right tabular-nums whitespace-nowrap ${d > FLAT_EPS ? 'text-bad' : d < -FLAT_EPS ? 'text-good' : ''}`}>{money(c.fact)}</td>
                       })}
                       <td className={`pr-2 whitespace-nowrap text-right tabular-nums ${tone}`}>{p.stepPct == null ? '—' : <>{pct(p.stepPct)}<div className="text-xs opacity-80">{signedMoney(p.stepAbs ?? 0)}</div></>}</td>
-                      <td className={`pr-2 whitespace-nowrap text-right tabular-nums ${tone}`}>{p.impact == null || t === 'flat' ? '—' : signedMoney(p.impact)}</td>
-                      <td className="whitespace-nowrap pr-2 text-right tabular-nums">{p.plan == null ? <span className="text-fg-600">—</span> : <>{money(p.plan)}<div className={`text-xs ${p.devPct == null ? '' : p.devPct > FLAT_EPS ? 'text-bad' : p.devPct < -FLAT_EPS ? 'text-good' : 'text-fg-400'}`}>{p.devPct == null ? '' : pct(p.devPct)}</div></>}</td>
                     </tr>
-                    {openKey === p.key && <tr><td colSpan={shownBuckets.length + 5} className="pb-3 pt-1"><PositionDrill key={gran} p={p} gran={gran} onChart={() => openPosition(p)} /></td></tr>}
+                    {openKey === p.key && <tr><td colSpan={shownBuckets.length + 3} className="pb-3 pt-1"><PositionDrill key={gran} p={p} gran={gran} onChart={() => openPosition(p)} /></td></tr>}
                     </Fragment>)
                 })}</tbody>
               </table>
@@ -504,14 +498,14 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                     let prev: number | null = null
                     for (let j = ci - 1; j >= 0 && prev == null; j--) prev = srs.points.find((x) => x.key === pivotCols[j][0])?.fact ?? null
                     const d = prev ? (pt.fact - prev) / prev : 0
-                    return <td key={k} title={`${pt.covers}${pt.plan != null ? ` · план ${money(pt.plan)}` : ''}`} className={`pr-3 text-right tabular-nums whitespace-nowrap ${d > FLAT_EPS ? 'text-bad' : d < -FLAT_EPS ? 'text-good' : ''}`}>{money(pt.fact)}</td>
+                    return <td key={k} title={pt.covers} className={`pr-3 text-right tabular-nums whitespace-nowrap ${d > FLAT_EPS ? 'text-bad' : d < -FLAT_EPS ? 'text-good' : ''}`}>{money(pt.fact)}</td>
                   })}
                 </tr>))}</tbody>
             </table></div>
           </Section>
 
           {showChart && (
-          <Section title="График" subtitle={`Закупочная цена за единицу измерения, ₸ · периодов в выборке: ${chosen.length}${hasPlan ? ' · пунктиром — плановая цена матрицы за тот же период' : ''}`}>
+          <Section title="График" subtitle={`Закупочная цена за единицу измерения, ₸ · периодов в выборке: ${chosen.length}`}>
             <div className="h-80 w-full">
               <ResponsiveContainer>
                 <LineChart data={chartData} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
@@ -520,7 +514,6 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                   <YAxis stroke={C.axis} tick={{ fontSize: 11 }} width={64} domain={['auto', 'auto']} tickFormatter={(v) => Math.round(v).toLocaleString('ru-RU')} />
                   <Tooltip content={<ChartTip valueFormatter={(v: number) => money(v)} />} />
                   {lines.map((s, i) => <Line key={s.name} type="monotone" dataKey={'s' + i} name={s.name} stroke={SERIES[i % SERIES.length]} strokeWidth={2} dot={{ r: 3 }} connectNulls />)}
-                  {hasPlan && <Line type="monotone" dataKey="__plan" name={multi ? 'План (выбранной позиции)' : 'План'} stroke={C.warn} strokeWidth={2} strokeDasharray="6 4" dot={false} connectNulls />}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -546,28 +539,24 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
           {series.map((s) => (
             <Section key={s.name} title={s.name} >
               <div className="overflow-x-auto"><table className="w-full text-sm">
-                <thead><tr className="text-left text-xs text-fg-500"><th className="py-2 pr-3">Период</th><th className="pr-3">Данные за</th><th className="pr-3 text-right">Цена закупки</th><th className="pr-3 text-right">К пред., ₸</th><th className="pr-3 text-right">К пред., %</th><th className="pr-3 text-right">План</th><th className="pr-3 text-right">Откл. от плана, ₸</th><th className="text-right">Откл. от плана, %</th></tr></thead>
+                <thead><tr className="text-left text-xs text-fg-500"><th className="py-2 pr-3">Период</th><th className="pr-3">Данные за</th><th className="pr-3 text-right">Цена закупки</th><th className="pr-3 text-right">К пред., ₸</th><th className="text-right">К пред., %</th></tr></thead>
                 <tbody>{s.points.map((p, i) => {
                   const prev = i > 0 ? s.points[i - 1].fact : null
                   const d = prev != null ? p.fact - prev : null
-                  const dp = p.plan != null ? p.fact - p.plan : null
                   const tone = (v: number | null) => (v == null ? '' : v > 0.5 ? 'text-bad' : v < -0.5 ? 'text-good' : '')
                   return (
                     <tr key={p.key} className="border-t border-ink-800 text-fg-200">
                       <td className="py-2 pr-3">{p.label}</td><td className="pr-3 text-fg-500">{p.covers}</td>
                       <td className="pr-3 text-right tabular-nums">{money(p.fact)}</td>
                       <td className={`pr-3 text-right tabular-nums ${tone(d)}`}>{d == null ? '—' : signedMoney(d)}</td>
-                      <td className={`pr-3 text-right tabular-nums ${tone(d)}`}>{d == null || !prev ? '—' : pct(d / prev)}</td>
-                      <td className="pr-3 text-right tabular-nums">{p.plan == null ? '—' : money(p.plan)}</td>
-                      <td className={`pr-3 text-right tabular-nums ${tone(dp)}`}>{dp == null ? '—' : signedMoney(dp)}</td>
-                      <td className={`text-right tabular-nums ${tone(dp)}`}>{dp == null || !p.plan ? '—' : pct(dp / p.plan)}</td>
+                      <td className={`text-right tabular-nums ${tone(d)}`}>{d == null || !prev ? '—' : pct(d / prev)}</td>
                     </tr>)
                 })}</tbody>
               </table></div>
             </Section>
           ))}
           </details>
-          <p className="px-1 text-[11px] text-fg-600">Рост цены выделен красным (платим больше), снижение — зелёным. Откл. от плана = факт − план. Плановая цена берётся из матрицы, действовавшей в первый день каждого периода. Периоды в выборке не пересекаются: если за один месяц загружены и месяц, и неделя внутри него, берётся более полный период.</p>
+          <p className="px-1 text-[11px] text-fg-600">Рост цены выделен красным (платим больше), снижение — зелёным. Периоды в выборке не пересекаются: если за один месяц загружены и месяц, и неделя внутри него, берётся более полный период.</p>
         </>
       )}
         </div>
