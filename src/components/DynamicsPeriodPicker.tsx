@@ -226,7 +226,7 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
         <div className="mb-1.5 text-xs text-fg-400">{two ? 'С ' : 'Период: '}<span className="font-semibold text-fg-100">{two ? (from ? rangeTitle(from, from, gran) : '—') : rangeTitle(from, to, gran)}</span></div>
         {calendar(two ? 'from' : 'range', viewL, setViewL)}
       </div>
-      <div aria-hidden={!two} className={`shrink-0 overflow-hidden transition-all duration-300 ease-out ${two ? 'ml-4 w-[290px] border-l border-ink-700/60 pl-4 opacity-100' : 'pointer-events-none ml-0 w-0 border-l-0 pl-0 opacity-0'}`}>
+      <div aria-hidden={!two} ref={(el) => { if (el) el.inert = !two }} className={`shrink-0 overflow-hidden transition-all duration-300 ease-out ${two ? 'ml-4 w-[290px] border-l border-ink-700/60 pl-4 opacity-100' : 'pointer-events-none ml-0 w-0 border-l-0 pl-0 opacity-0'}`}>
         <div className="w-[274px]">
           <div className="mb-1.5 text-xs text-fg-400">По <span className="font-semibold text-fg-100">{to ? rangeTitle(to, to, gran) : '—'}</span></div>
           {calendar('to', viewR, setViewR)}
