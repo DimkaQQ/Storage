@@ -164,10 +164,10 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
       const sel = inSel(a), edge = isEdge(a), future = a > today
       return (
         <button key={key} type="button" disabled={future} onClick={() => pick(a)}
-          className={`relative grid place-items-center rounded-lg text-sm transition-colors disabled:opacity-30 ${cls} ${
-            edge ? 'bg-brand-500 font-semibold text-white' : sel ? 'bg-brand-500/15 text-fg-50' : 'text-fg-200 hover:bg-ink-750'}`}>
-          <span className="leading-tight">{label}{sub && <span className={`block text-[11px] font-normal ${edge ? 'text-white/80' : 'text-fg-500'}`}>{sub}</span>}</span>
-          {!future && hasData(a, b) && <span className={`absolute bottom-1 h-1 w-1 rounded-full ${edge ? 'bg-white' : 'bg-good'}`} />}
+          className={`relative grid place-items-center rounded-md text-[13px] transition-colors disabled:opacity-30 ${cls} ${
+            edge ? 'bg-brand-500 font-medium text-white shadow-sm' : sel ? 'bg-brand-500/[0.08] text-fg-100' : 'text-fg-300 hover:bg-ink-800 hover:text-fg-100'}`}>
+          <span className="leading-tight">{label}{sub && <span className={`block text-[10px] font-normal ${edge ? 'text-white/80' : 'text-fg-500'}`}>{sub}</span>}</span>
+          {!future && hasData(a, b) && <span className={`absolute bottom-[3px] h-1 w-1 rounded-full ${edge ? 'bg-white' : 'bg-good'}`} />}
         </button>
       )
     }
@@ -193,7 +193,7 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
       if (gran === 'day') {
         return (<>{monthNav}
           <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-fg-500">{WD.map((w) => <div key={w}>{w}</div>)}</div>
-          <div className="mt-1 grid grid-cols-7 gap-1">{days.map((d, i) => d ? cell(d, String(+d.slice(8)), d, d, 'h-9') : <div key={'e' + i} />)}</div>
+          <div className="mt-1 grid grid-cols-7 gap-1">{days.map((d, i) => d ? cell(d, String(+d.slice(8)), d, d, 'h-8') : <div key={'e' + i} />)}</div>
         </>)
       }
       // недели — строками календаря: клик по строке выбирает всю неделю (пн–вс)
@@ -205,19 +205,19 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
           const a = r[0], b = r[6], sel = inSel(a), edge = isEdge(a), future = a > today
           return (
             <button key={a} type="button" disabled={future} onClick={() => pick(a)}
-              className={`relative grid h-9 w-full grid-cols-7 gap-1 rounded-lg text-sm transition-colors disabled:opacity-30 ${edge ? 'bg-brand-500 font-semibold text-white' : sel ? 'bg-brand-500/15 text-fg-50' : 'text-fg-200 hover:bg-ink-750'}`}>
+              className={`relative grid h-8 w-full grid-cols-7 gap-1 rounded-md text-[13px] transition-colors disabled:opacity-30 ${edge ? 'bg-brand-500 font-medium text-white shadow-sm' : sel ? 'bg-brand-500/[0.08] text-fg-100' : 'text-fg-300 hover:bg-ink-800 hover:text-fg-100'}`}>
               {r.map((d) => <span key={d} className={`grid place-items-center ${+d.slice(5, 7) !== viewM && !edge ? 'opacity-40' : ''}`}>{+d.slice(8)}</span>)}
-              {!future && hasData(a, b) && <span className={`absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full ${edge ? 'bg-white' : 'bg-good'}`} />}
+              {!future && hasData(a, b) && <span className={`absolute bottom-[3px] left-1/2 h-1 w-1 -translate-x-1/2 rounded-full ${edge ? 'bg-white' : 'bg-good'}`} />}
             </button>
           )
         })}</div>
       </>)
     }
-    if (gran === 'month') return (<>{yearNav}<div className="grid grid-cols-3 gap-1.5">{MONTHS_S.map((l, i) => { const [a, b] = unitOf(ymd(viewY, i + 1, 1), 'month'); return cell(a, l, a, b, 'h-11') })}</div></>)
-    if (gran === 'quarter') return (<>{yearNav}<div className="grid grid-cols-2 gap-1.5">{[1, 2, 3, 4].map((q) => { const [a, b] = unitOf(ymd(viewY, q * 3 - 2, 1), 'quarter'); return cell(a, `${q} квартал`, a, b, 'h-16', ['янв–мар', 'апр–июн', 'июл–сен', 'окт–дек'][q - 1]) })}</div></>)
-    if (gran === 'halfyear') return (<>{yearNav}<div className="grid grid-cols-2 gap-1.5">{[1, 2].map((h) => { const [a, b] = unitOf(ymd(viewY, h === 1 ? 1 : 7, 1), 'halfyear'); return cell(a, `${h} полугодие`, a, b, 'h-16', h === 1 ? 'янв–июн' : 'июл–дек') })}</div></>)
+    if (gran === 'month') return (<>{yearNav}<div className="grid grid-cols-3 gap-1">{MONTHS_S.map((l, i) => { const [a, b] = unitOf(ymd(viewY, i + 1, 1), 'month'); return cell(a, l, a, b, 'h-10') })}</div></>)
+    if (gran === 'quarter') return (<>{yearNav}<div className="grid grid-cols-2 gap-1">{[1, 2, 3, 4].map((q) => { const [a, b] = unitOf(ymd(viewY, q * 3 - 2, 1), 'quarter'); return cell(a, `${q} квартал`, a, b, 'h-12', ['янв–мар', 'апр–июн', 'июл–сен', 'окт–дек'][q - 1]) })}</div></>)
+    if (gran === 'halfyear') return (<>{yearNav}<div className="grid grid-cols-2 gap-1">{[1, 2].map((h) => { const [a, b] = unitOf(ymd(viewY, h === 1 ? 1 : 7, 1), 'halfyear'); return cell(a, `${h} полугодие`, a, b, 'h-12', h === 1 ? 'янв–июн' : 'июл–дек') })}</div></>)
     const ty = +today.slice(0, 4), first = Math.min(ty - 5, ...loaded.map(([s]) => +s.slice(0, 4)))
-    return <div className="grid grid-cols-3 gap-1.5">{Array.from({ length: ty - first + 1 }, (_, i) => first + i).map((y) => { const [a, b] = unitOf(ymd(y, 1, 1), 'year'); return cell(a, String(y), a, b, 'h-11') })}</div>
+    return <div className="grid grid-cols-3 gap-1">{Array.from({ length: ty - first + 1 }, (_, i) => first + i).map((y) => { const [a, b] = unitOf(ymd(y, 1, 1), 'year'); return cell(a, String(y), a, b, 'h-10') })}</div>
   }
   // плавный переход «два календаря ⇄ один»: окно меняет ширину, правый календарь сворачивается/разворачивается (ширина + прозрачность)
   const grid = (
@@ -247,25 +247,25 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
         <IChevron width={13} height={13} className={`ml-auto shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
       {open && (
-        <div className={`animate-scale-in absolute right-0 top-full z-40 mt-1.5 max-w-[calc(100vw-2rem)] rounded-xl transition-[width] duration-300 ease-out ${two ? 'w-[620px]' : 'w-[440px]'} border border-ink-600 bg-ink-850 p-3 shadow-card`}>
+        <div className={`animate-scale-in absolute right-0 top-full z-40 mt-1.5 max-w-[calc(100vw-2rem)] rounded-2xl transition-[width] duration-300 ease-out ${two ? 'w-[620px]' : 'w-[440px]'} border border-ink-700 bg-ink-850 p-4 shadow-card`}>
           <div className="mb-1 text-[11px] text-fg-500">Детализация</div>
-          <div className="mb-3 grid grid-cols-6 gap-1 rounded-lg border border-ink-700 bg-ink-900 p-0.5">
+          <div className="mb-3 grid grid-cols-6 gap-0.5 rounded-lg bg-ink-900 p-1">
             {GRAN_TABS.map((t) => (
               <button key={t.id} type="button" onClick={() => setGran(t.id)}
-                className={`h-8 rounded-md text-xs ${gran === t.id ? 'bg-brand-500/20 font-semibold text-fg-50' : 'text-fg-300 hover:bg-ink-800'}`}>{t.label}</button>
+                className={`h-7 rounded-md text-xs transition-colors ${gran === t.id ? 'bg-ink-850 font-medium text-fg-50 shadow-sm ring-1 ring-ink-700/70' : 'text-fg-400 hover:text-fg-100'}`}>{t.label}</button>
             ))}
           </div>
           {grid}
           <div className="mt-3 border-t border-ink-700/60 pt-2.5">
             <div className="mb-1.5 text-[11px] text-fg-500">Быстрый выбор</div>
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK[gran].map(([n, l]) => <button key={l} type="button" onClick={() => quick(n)} className="rounded-md border border-ink-600 px-2 py-1 text-xs text-fg-300 hover:border-brand-500/50 hover:text-fg-50">Последние {l}</button>)}
-              <button type="button" onClick={allLoaded} disabled={!loaded.length} className="rounded-md border border-ink-600 px-2 py-1 text-xs text-fg-300 hover:border-brand-500/50 hover:text-fg-50 disabled:opacity-40">Все загруженные</button>
+            <div className="flex flex-wrap gap-1">
+              {QUICK[gran].map(([n, l]) => <button key={l} type="button" onClick={() => quick(n)} className="h-7 rounded-full border border-ink-700 px-3 text-[11px] text-fg-300 hover:border-brand-500/50 hover:text-fg-50">Последние {l}</button>)}
+              <button type="button" onClick={allLoaded} disabled={!loaded.length} className="h-7 rounded-full border border-ink-700 px-3 text-[11px] text-fg-300 hover:border-brand-500/50 hover:text-fg-50 disabled:opacity-40">Все загруженные</button>
             </div>
           </div>
           <div className="mt-3 flex justify-end gap-2 border-t border-ink-700/60 pt-2.5">
-            <button type="button" onClick={() => setOpen(false)} className="h-9 rounded-lg border border-ink-600 px-4 text-sm text-fg-300 hover:bg-ink-800">Отменить</button>
-            <button type="button" onClick={apply} disabled={!draft.from || !draft.to} title={`${GRAN_TABS.find((t) => t.id === draft.gran)!.label}: ${rangeTitle(draft.from, draft.to, draft.gran)}`} className="h-9 rounded-lg bg-brand-500 px-5 text-sm font-semibold text-white hover:bg-brand-400 disabled:opacity-40">ОК</button>
+            <button type="button" onClick={() => setOpen(false)} className="h-8 rounded-lg border border-ink-700 px-4 text-xs text-fg-300 hover:bg-ink-800 hover:text-fg-100">Отменить</button>
+            <button type="button" onClick={apply} disabled={!draft.from || !draft.to} title={`${GRAN_TABS.find((t) => t.id === draft.gran)!.label}: ${rangeTitle(draft.from, draft.to, draft.gran)}`} className="h-8 rounded-lg bg-brand-500 px-6 text-xs font-medium text-white shadow-sm hover:bg-brand-400 disabled:opacity-40">ОК</button>
           </div>
         </div>
       )}
