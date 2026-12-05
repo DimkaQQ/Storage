@@ -147,7 +147,8 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
   const allLoaded = () => {
     if (!loaded.length) return
     const a = loaded.reduce((m, [s]) => (s < m ? s : m), loaded[0][0]), b = loaded.reduce((m, [, e]) => (e > m ? e : m), loaded[0][1])
-    onChange({ gran, ...snapRange(a, b, gran) }); setOpen(false)
+    const r = snapRange(a, b < today ? b : today, gran) // конец — не позже сегодняшнего дня
+    onChange({ gran, from: limitBack(r.from, r.to), to: r.to }); setOpen(false) // не больше PICK_MAX единиц — последние
   }
   const QUICK: Record<Granularity, [number, string][]> = {
     day: [[7, '7 дней'], [14, '14 дней'], [31, '31 день']], week: [[4, '4 недели'], [8, '8 недель'], [13, '13 недель']],

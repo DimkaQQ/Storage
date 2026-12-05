@@ -100,8 +100,15 @@ export default function IikoSettings() {
     const n = boundsOf(matrixPeriod)
     const inside = (p: string) => { if (p === matrixPeriod) return false; const x = boundsOf(p); return x.a >= n.a && x.b <= n.b }
     const out: { period: string; label: string; tab?: string }[] = []
-    if (!tab) for (const x of snapshots) if (inside(x.period) && !(city && (x.fixedTargets ?? []).some((t) => t !== city))) out.push({ period: x.period, label: x.periodLabel })
-    for (const x of tabSnapshots) if (inside(x.period) && (!tab || norm(x.tab) === norm(tab))) out.push({ period: x.period, label: `${x.periodLabel} (${x.tab})`, tab: x.tab })
+    // не предлагаем удалять снимки, где сохранён ДРУГОЙ город или лежат только там старые цены другого города (авто-копии — тоже)
+    // роль 6 — как раньше (окно предупреждает, что пропадут цены обоих городов); роль 5 сервер не пустит к старым ценам — их не предлагаем
+    const admin = levelOf(user) >= 6
+    if (!tab) for (const x of snapshots) if (inside(x.period) && !(city && (x.fixedTargets ?? []).some((t) => t !== city))
+      && (admin || ((x.fixedTargets ?? []).length > 0 && !(x.legacyCities ?? []).some((t) => t !== city)))) out.push({ period: x.period, label: x.periodLabel })
+    // ресторан другого города не трогаем; вкладки города — из общей матрицы (той же, что сохраняет сервер); не знаем их — не фильтруем
+    const otherList = city ? fresh?.tabsByTarget?.[city === 'almaty' ? 'astana' : 'almaty'] : undefined
+    const otherTabs = new Set((otherList ?? []).map(norm)) // вкладки другого города не трогаем; удалённые/переименованные своего — предлагаем
+    for (const x of tabSnapshots) if (inside(x.period) && (admin || x.fixed) && (tab ? norm(x.tab) === norm(tab) : !otherTabs.has(norm(x.tab)))) out.push({ period: x.period, label: `${x.periodLabel} (${x.tab})`, tab: x.tab })
     return out
   }
   // Предупреждение ДО сохранения: «да» — прежние внутренние периоды удалятся после успешного сохранения, «нет» — ничего не делаем

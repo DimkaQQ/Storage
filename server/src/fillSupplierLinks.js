@@ -44,7 +44,7 @@ export function planSupplierLinks(orgId) {
   for (const { period } of listDatasetPeriods(orgId)) {
     if (!MONTH_RE.test(period)) continue
     for (const r of getDataset(orgId, period)?.restaurants ?? []) {
-      if (enabled.size && !enabled.has(norm(r.name))) continue
+      if (!enabled.has(norm(r.name))) continue // getEnabledRestaurants уже отдаёт все точки, если список не настраивали
       for (const it of r.items ?? []) {
         if (!it?.s) continue
         const key = `${restNorm(r.name)}::${norm(it.s)}`
@@ -80,6 +80,7 @@ export function fillSupplierLinksOnce(orgId) {
   const settings = getSettings(orgId)
   if (settings.supplierLinksFromMatrix || settings.provider === 'mock') return null
   if (!listDatasetPeriods(orgId).some((p) => MONTH_RE.test(p.period))) return null
+  if (!(getEnabledRestaurants(orgId) ?? []).length) return null // все точки выключены — не тратим разовое заполнение, попробуем позже
   const plan = planSupplierLinks(orgId)
   if (!plan) return null
   if (plan.items.length) {
