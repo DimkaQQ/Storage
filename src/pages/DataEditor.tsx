@@ -334,7 +334,9 @@ export default function DataEditor() {
     const exact = linkedRawNameByTarget.get(`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}::${row.pack}`)
     if (exact) return { rawProduct: exact, pack: row.pack }
     const groupKey = `${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`
-    if (!linkPackOf(row)) {
+    // одна фасовка у названия в матрице — единственная привязка годится под любой фасовкой (в т.ч. «плоская» от заморозки связей
+    // у ассортимента «… в асс», у которого фасовка в ключе новых привязок)
+    if ((packCountByTarget.get(groupKey) ?? 1) <= 1) {
       const candidates = linksByTargetGroup.get(groupKey) ?? []
       if (candidates.length === 1) return candidates[0]
     }
@@ -360,8 +362,10 @@ export default function DataEditor() {
 
   // Отвязана ли строка вручную: для её собственного названия (совпадавшего по тексту) стоит отвязка — поле пустое
   const isDetached = (row: MatrixRow) => {
+    const base = `${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}::`
     const pk = linkPackOf(row)
-    const l = edits.productLinks[`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}::${pk}`]
+    // своя (с фасовкой) запись важнее; нет её — у ассортимента с одной фасовкой действует «плоская» отвязка от заморозки связей
+    const l = edits.productLinks[base + pk] ?? (pk && (packCountByTarget.get(base.slice(0, -2)) ?? 1) <= 1 ? edits.productLinks[base] : undefined)
     return !!l && l.targetProduct === ''
   }
 
@@ -531,7 +535,7 @@ export default function DataEditor() {
       // «привязка» название матрицы → то же название матрицы, которого в закупках iiko никогда не было, — это не компания из iiko:
       // такие записи массово создала автоматическая заморозка связей (ноябрь 2026) из колонки C. Не показываем и не считаем.
       // Пока не загружены закупки всех месяцев, не прячем (иначе на миг спрятали бы настоящую привязку).
-      if (allPeriodsLoaded && norm(l.rawSupplier) === norm(l.canon) && !purchasedSuppliers.has(norm(l.rawSupplier))) continue
+      if (allPeriodsLoaded && purchasedSuppliers.size > 0 && norm(l.rawSupplier) === norm(l.canon) && !purchasedSuppliers.has(norm(l.rawSupplier))) continue // закупки не загрузились — не прячем
       const s = map.get(norm(l.canon))
       if (s && s.rests.some((x) => x.norm === restNorm)) s.links.push({ raw: l.rawSupplier, key, restNorm })
     }

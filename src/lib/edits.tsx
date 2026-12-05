@@ -205,7 +205,7 @@ function describeCatalogChanges(baseline: CatalogFields, current: CatalogFields)
     if (was && nrm(was.canon) === nrm(canon)) g.before.add(was.rawSupplier)
     if (next && nrm(next.canon) === nrm(canon)) g.after.add(next.rawSupplier)
     if (l?.restaurant) g.rests.add(l.restaurant)
-    for (const x of [was, next]) if (x) g.targets.add(`sup:${nrm(x.canon)}`)
+    g.targets.add(`sup:${nrm(canon)}`) // только свой поставщик: у прежнего (A) — своя строка ниже, только с переведённым ключом
     bySup.set(nrm(canon), g)
     // компанию перевели от поставщика A к B — у A она пропадает: показываем и это (строка у A, отмена — та же запись)
     if (was && next && nrm(was.canon) !== nrm(next.canon)) {
