@@ -6,7 +6,7 @@ import { IClock, IChevron } from './icons'
  * «Динамика цен»: детализация и период — ОДИН выбор (2 декабря 2026, решение заказчика: раньше «По кварталам» и даты
  * «с 01.09 по 30.11» жили отдельно, и было непонятно, что показано). Сверху вкладки Дни · Недели · Месяцы · Кварталы ·
  * Полугодия · Годы, под ними календарь ИМЕННО этих единиц: дни месяца, сетка месяцев, 4 квартала, 2 полугодия, годы.
- * Клики меняют только черновик (первый — одна единица, второй — отрезок), применяет кнопка «ОК», «Отменить» и клик мимо — закрыть
+ * Два календаря: слева «С» (начало), справа «По» (конец); клики меняют только черновик, применяет кнопка «ОК», «Отменить» и клик мимо — закрыть
  * без изменений (4 декабря 2026, решение заказчика: «как в iiko»). Быстрый выбор применяется сразу.
  * Смена вкладки сразу переводит выбранный отрезок в целые единицы новой детализации. Точка — за эту единицу есть загруженные данные.
  */
@@ -87,12 +87,13 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
   const [draft, setDraft] = useState({ gran: gran0, from: from0, to: to0 })
   const { gran, from, to } = open ? draft : { gran: gran0, from: from0, to: to0 }
   const box = useRef<HTMLDivElement>(null)
-  const anchor = useRef<string | null>(null) // первый клик отрезка (начало единицы); второй клик закрывает отрезок
-  const [, force] = useState(0)
   const today = todayStr()
-  const [viewY, setViewY] = useState(+((to || today).slice(0, 4)))
-  const [viewM, setViewM] = useState(+((to || today).slice(5, 7))) // для дней/недель — месяц календаря
-  useEffect(() => { if (open) { setDraft({ gran: gran0, from: from0, to: to0 }); const d = to0 || today; setViewY(+d.slice(0, 4)); setViewM(+d.slice(5, 7)); anchor.current = null } }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+  // два календаря (5.12.2026, решение заказчика): слева «С» — начало, справа «По» — конец; у каждого свой листаемый месяц/год
+  type View = { y: number; m: number }
+  const viewOf = (d: string): View => ({ y: +d.slice(0, 4), m: +d.slice(5, 7) })
+  const [viewL, setViewL] = useState<View>(viewOf(from0 || today))
+  const [viewR, setViewR] = useState<View>(viewOf(to0 || today))
+  useEffect(() => { if (open) { setDraft({ gran: gran0, from: from0, to: to0 }); setViewL(viewOf(from0 || to0 || today)); setViewR(viewOf(to0 || today)) } }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!open) return
     const h = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false) }
@@ -102,39 +103,33 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
 
   const hasData = (a: string, b: string) => loaded.some(([s, e]) => s <= b && e >= a)
   const inSel = (a: string) => !!from && !!to && a >= unitOf(from, gran)[0] && a <= unitOf(to, gran)[0]
-
-  const pick = (d: string) => {
+  // не больше PICK_MAX единиц: от start вперёд / от end назад
+  const limitFwd = (start: string, end: string) => { let b = unitOf(start, gran)[0]; for (let i = 1; i < PICK_MAX[gran] && unitOf(b, gran)[1] < end; i++) b = unitOf(shift(unitOf(b, gran)[1], 1), gran)[0]; const e = unitOf(b, gran)[1]; return e < end ? e : end }
+  const limitBack = (start: string, end: string) => { let a = unitOf(end, gran)[0]; for (let i = 1; i < PICK_MAX[gran] && a > start; i++) a = unitOf(shift(a, -1), gran)[0]; return a > start ? a : start }
+  const pickFrom = (d: string) => {
     const [a, b] = unitOf(d, gran)
-    if (anchor.current == null) { anchor.current = a; setDraft({ gran, from: a, to: b }) }
-    else {
-      let x = anchor.current < a ? anchor.current : a
-      const yEnd = anchor.current < a ? b : unitOf(anchor.current, gran)[1]
-      // слишком длинный отрезок мелкими единицами (два клика через полгода по дням = 180 колонок) — оставляем последние PICK_MAX
-      let start = unitOf(yEnd, gran)[0]
-      for (let i = 1; i < PICK_MAX[gran] && start > x; i++) start = unitOf(shift(start, -1), gran)[0]
-      if (start > x) x = start
-      anchor.current = null
-      setDraft({ gran, from: x, to: yEnd })
-    }
-    force((n) => n + 1)
+    const end = to && to >= a ? to : b
+    setDraft({ gran, from: a, to: limitFwd(a, end) })
+  }
+  const pickTo = (d: string) => {
+    const [a, b] = unitOf(d, gran)
+    const start = from && from <= a ? from : a
+    setDraft({ gran, from: limitBack(start, b), to: b })
   }
   // смена детализации: тот же отрезок, но целыми единицами новой; конец — не позже сегодняшнего дня (иначе «нед. 28 дек» в будущем)
   // и не больше MAX_UNITS единиц (кварталы → дни дали бы 180 колонок): тогда берём последние, заканчивая концом отрезка
   const setGran = (g: Granularity) => {
-    anchor.current = null
     setDraft(from && to ? { gran: g, ...changeGran(from, to, g) } : { gran: g, from, to })
   }
   const quick = (n: number) => { // последние n единиц, заканчивая той, где последние данные (или сегодня)
     const lastData = loaded.reduce((m, [, e]) => (e > m ? e : m), '') || today
     let a = unitOf(lastData, gran)[0]
     for (let i = 1; i < n; i++) a = unitOf(shift(a, -1), gran)[0]
-    anchor.current = null
     onChange({ gran, from: a, to: unitOf(lastData, gran)[1] }); setOpen(false)
   }
   const allLoaded = () => {
     if (!loaded.length) return
     const a = loaded.reduce((m, [s]) => (s < m ? s : m), loaded[0][0]), b = loaded.reduce((m, [, e]) => (e > m ? e : m), loaded[0][1])
-    anchor.current = null
     onChange({ gran, ...snapRange(a, b, gran) }); setOpen(false)
   }
   const QUICK: Record<Granularity, [number, string][]> = {
@@ -143,72 +138,82 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
     halfyear: [[2, '2 полугодия'], [4, '4 полугодия']], year: [[2, '2 года'], [3, '3 года']],
   }
 
-  const cell = (key: string, label: string, a: string, b: string, cls = '', sub?: string) => {
-    const sel = inSel(a), edge = from && (a === unitOf(from, gran)[0] || a === unitOf(to, gran)[0])
-    const future = a > today, isAnchor = anchor.current === a
-    return (
-      <button key={key} type="button" disabled={future} onClick={() => pick(a)}
-        className={`relative grid place-items-center rounded-lg text-sm transition-colors disabled:opacity-30 ${cls} ${
-          isAnchor || edge ? 'bg-brand-500 font-semibold text-white' : sel ? 'bg-brand-500/15 text-fg-50' : 'text-fg-200 hover:bg-ink-750'}`}>
-        <span className="leading-tight">{label}{sub && <span className={`block text-[11px] font-normal ${isAnchor || edge ? 'text-white/80' : 'text-fg-500'}`}>{sub}</span>}</span>
-        {!future && hasData(a, b) && <span className={`absolute bottom-1 h-1 w-1 rounded-full ${isAnchor || edge ? 'bg-white' : 'bg-good'}`} />}
-      </button>
+  // один календарь: side — какой конец он выбирает; ярко подсвечен «свой» конец, отрезок — бледно
+  const calendar = (side: 'from' | 'to', view: View, setView: (v: View) => void) => {
+    const pick = side === 'from' ? pickFrom : pickTo
+    const mine = side === 'from' ? from : to
+    const isEdge = (a: string) => !!mine && a === unitOf(mine, gran)[0]
+    const cell = (key: string, label: string, a: string, b: string, cls = '', sub?: string) => {
+      const sel = inSel(a), edge = isEdge(a), future = a > today
+      return (
+        <button key={key} type="button" disabled={future} onClick={() => pick(a)}
+          className={`relative grid place-items-center rounded-lg text-sm transition-colors disabled:opacity-30 ${cls} ${
+            edge ? 'bg-brand-500 font-semibold text-white' : sel ? 'bg-brand-500/15 text-fg-50' : 'text-fg-200 hover:bg-ink-750'}`}>
+          <span className="leading-tight">{label}{sub && <span className={`block text-[11px] font-normal ${edge ? 'text-white/80' : 'text-fg-500'}`}>{sub}</span>}</span>
+          {!future && hasData(a, b) && <span className={`absolute bottom-1 h-1 w-1 rounded-full ${edge ? 'bg-white' : 'bg-good'}`} />}
+        </button>
+      )
+    }
+    const { y: viewY, m: viewM } = view
+    const yearNav = (
+      <div className="mb-2 flex items-center justify-between">
+        <button type="button" onClick={() => setView({ y: viewY - 1, m: viewM })} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750" title="Год назад"><IChevron width={14} height={14} className="rotate-180" /></button>
+        <div className="text-sm font-semibold text-fg-100">{viewY}</div>
+        <button type="button" onClick={() => setView({ y: viewY + 1, m: viewM })} disabled={viewY >= +today.slice(0, 4)} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750 disabled:opacity-30" title="Год вперёд"><IChevron width={14} height={14} /></button>
+      </div>
     )
-  }
-
-  const yearNav = (
-    <div className="mb-2 flex items-center justify-between">
-      <button type="button" onClick={() => setViewY((y) => y - 1)} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750" title="Год назад"><IChevron width={14} height={14} className="rotate-180" /></button>
-      <div className="text-sm font-semibold text-fg-100">{viewY}</div>
-      <button type="button" onClick={() => setViewY((y) => y + 1)} disabled={viewY >= +today.slice(0, 4)} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750 disabled:opacity-30" title="Год вперёд"><IChevron width={14} height={14} /></button>
-    </div>
-  )
-  const monthNav = (
-    <div className="mb-2 flex items-center justify-between">
-      <button type="button" onClick={() => { if (viewM === 1) { setViewM(12); setViewY((y) => y - 1) } else setViewM((m) => m - 1) }} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750" title="Месяц назад"><IChevron width={14} height={14} className="rotate-180" /></button>
-      <div className="text-sm font-semibold text-fg-100">{MONTHS_F[viewM - 1]} {viewY}</div>
-      <button type="button" onClick={() => { if (viewM === 12) { setViewM(1); setViewY((y) => y + 1) } else setViewM((m) => m + 1) }} disabled={ymd(viewY, viewM, 1) >= today.slice(0, 8) + '01'} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750 disabled:opacity-30" title="Месяц вперёд"><IChevron width={14} height={14} /></button>
-    </div>
-  )
-
-  let grid: JSX.Element
-  if (gran === 'day' || gran === 'week') {
-    const first = ymd(viewY, viewM, 1), lead = weekday(first), n = lastDay(viewY, viewM)
-    const days: (string | null)[] = [...Array(lead).fill(null), ...Array.from({ length: n }, (_, i) => ymd(viewY, viewM, i + 1))]
-    while (days.length % 7) days.push(null)
-    if (gran === 'day') {
-      grid = (<>{monthNav}
-        <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-fg-500">{WD.map((w) => <div key={w}>{w}</div>)}</div>
-        <div className="mt-1 grid grid-cols-7 gap-1">{days.map((d, i) => d ? cell(d, String(+d.slice(8)), d, d, 'h-9') : <div key={'e' + i} />)}</div>
-      </>)
-    } else {
+    const monthNav = (
+      <div className="mb-2 flex items-center justify-between">
+        <button type="button" onClick={() => setView(viewM === 1 ? { y: viewY - 1, m: 12 } : { y: viewY, m: viewM - 1 })} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750" title="Месяц назад"><IChevron width={14} height={14} className="rotate-180" /></button>
+        <div className="text-sm font-semibold text-fg-100">{MONTHS_F[viewM - 1]} {viewY}</div>
+        <button type="button" onClick={() => setView(viewM === 12 ? { y: viewY + 1, m: 1 } : { y: viewY, m: viewM + 1 })} disabled={ymd(viewY, viewM, 1) >= today.slice(0, 8) + '01'} className="grid h-8 w-8 place-items-center rounded-lg text-fg-400 hover:bg-ink-750 disabled:opacity-30" title="Месяц вперёд"><IChevron width={14} height={14} /></button>
+      </div>
+    )
+    if (gran === 'day' || gran === 'week') {
+      const first = ymd(viewY, viewM, 1), lead = weekday(first), n = lastDay(viewY, viewM)
+      const days: (string | null)[] = [...Array(lead).fill(null), ...Array.from({ length: n }, (_, i) => ymd(viewY, viewM, i + 1))]
+      while (days.length % 7) days.push(null)
+      if (gran === 'day') {
+        return (<>{monthNav}
+          <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-fg-500">{WD.map((w) => <div key={w}>{w}</div>)}</div>
+          <div className="mt-1 grid grid-cols-7 gap-1">{days.map((d, i) => d ? cell(d, String(+d.slice(8)), d, d, 'h-9') : <div key={'e' + i} />)}</div>
+        </>)
+      }
       // недели — строками календаря: клик по строке выбирает всю неделю (пн–вс)
       const rows: string[][] = []
       for (let i = 0; i < days.length; i += 7) { const r = days.slice(i, i + 7); const any = r.find(Boolean)!; rows.push(r.map((x, j) => x ?? shift(any, j - r.indexOf(any)))) }
-      grid = (<>{monthNav}
+      return (<>{monthNav}
         <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-fg-500">{WD.map((w) => <div key={w}>{w}</div>)}</div>
         <div className="mt-1 space-y-1">{rows.map((r) => {
-          const a = r[0], b = r[6], sel = inSel(a), edge = from && (a === unitOf(from, 'week')[0] || a === unitOf(to, 'week')[0]), isAnchor = anchor.current === a, future = a > today
+          const a = r[0], b = r[6], sel = inSel(a), edge = isEdge(a), future = a > today
           return (
             <button key={a} type="button" disabled={future} onClick={() => pick(a)}
-              className={`relative grid h-9 w-full grid-cols-7 gap-1 rounded-lg text-sm transition-colors disabled:opacity-30 ${isAnchor || edge ? 'bg-brand-500 font-semibold text-white' : sel ? 'bg-brand-500/15 text-fg-50' : 'text-fg-200 hover:bg-ink-750'}`}>
-              {r.map((d) => <span key={d} className={`grid place-items-center ${+d.slice(5, 7) !== viewM && !(isAnchor || edge) ? 'opacity-40' : ''}`}>{+d.slice(8)}</span>)}
-              {!future && hasData(a, b) && <span className={`absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full ${isAnchor || edge ? 'bg-white' : 'bg-good'}`} />}
+              className={`relative grid h-9 w-full grid-cols-7 gap-1 rounded-lg text-sm transition-colors disabled:opacity-30 ${edge ? 'bg-brand-500 font-semibold text-white' : sel ? 'bg-brand-500/15 text-fg-50' : 'text-fg-200 hover:bg-ink-750'}`}>
+              {r.map((d) => <span key={d} className={`grid place-items-center ${+d.slice(5, 7) !== viewM && !edge ? 'opacity-40' : ''}`}>{+d.slice(8)}</span>)}
+              {!future && hasData(a, b) && <span className={`absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full ${edge ? 'bg-white' : 'bg-good'}`} />}
             </button>
           )
         })}</div>
       </>)
     }
-  } else if (gran === 'month') {
-    grid = (<>{yearNav}<div className="grid grid-cols-3 gap-1.5">{MONTHS_S.map((l, i) => { const [a, b] = unitOf(ymd(viewY, i + 1, 1), 'month'); return cell(a, l, a, b, 'h-11') })}</div></>)
-  } else if (gran === 'quarter') {
-    grid = (<>{yearNav}<div className="grid grid-cols-2 gap-1.5">{[1, 2, 3, 4].map((q) => { const [a, b] = unitOf(ymd(viewY, q * 3 - 2, 1), 'quarter'); return cell(a, `${q} квартал`, a, b, 'h-16', ['янв–мар', 'апр–июн', 'июл–сен', 'окт–дек'][q - 1]) })}</div></>)
-  } else if (gran === 'halfyear') {
-    grid = (<>{yearNav}<div className="grid grid-cols-2 gap-1.5">{[1, 2].map((h) => { const [a, b] = unitOf(ymd(viewY, h === 1 ? 1 : 7, 1), 'halfyear'); return cell(a, `${h} полугодие`, a, b, 'h-16', h === 1 ? 'янв–июн' : 'июл–дек') })}</div></>)
-  } else {
+    if (gran === 'month') return (<>{yearNav}<div className="grid grid-cols-3 gap-1.5">{MONTHS_S.map((l, i) => { const [a, b] = unitOf(ymd(viewY, i + 1, 1), 'month'); return cell(a, l, a, b, 'h-11') })}</div></>)
+    if (gran === 'quarter') return (<>{yearNav}<div className="grid grid-cols-2 gap-1.5">{[1, 2, 3, 4].map((q) => { const [a, b] = unitOf(ymd(viewY, q * 3 - 2, 1), 'quarter'); return cell(a, `${q} квартал`, a, b, 'h-16', ['янв–мар', 'апр–июн', 'июл–сен', 'окт–дек'][q - 1]) })}</div></>)
+    if (gran === 'halfyear') return (<>{yearNav}<div className="grid grid-cols-2 gap-1.5">{[1, 2].map((h) => { const [a, b] = unitOf(ymd(viewY, h === 1 ? 1 : 7, 1), 'halfyear'); return cell(a, `${h} полугодие`, a, b, 'h-16', h === 1 ? 'янв–июн' : 'июл–дек') })}</div></>)
     const ty = +today.slice(0, 4), first = Math.min(ty - 5, ...loaded.map(([s]) => +s.slice(0, 4)))
-    grid = <div className="grid grid-cols-3 gap-1.5">{Array.from({ length: ty - first + 1 }, (_, i) => first + i).map((y) => { const [a, b] = unitOf(ymd(y, 1, 1), 'year'); return cell(a, String(y), a, b, 'h-11') })}</div>
+    return <div className="grid grid-cols-3 gap-1.5">{Array.from({ length: ty - first + 1 }, (_, i) => first + i).map((y) => { const [a, b] = unitOf(ymd(y, 1, 1), 'year'); return cell(a, String(y), a, b, 'h-11') })}</div>
   }
+  const grid = (
+    <div className="grid grid-cols-2 gap-4">
+      <div>
+        <div className="mb-1.5 text-xs text-fg-400">С <span className="font-semibold text-fg-100">{from ? rangeTitle(from, from, gran) : '—'}</span></div>
+        {calendar('from', viewL, setViewL)}
+      </div>
+      <div className="border-l border-ink-700/60 pl-4">
+        <div className="mb-1.5 text-xs text-fg-400">По <span className="font-semibold text-fg-100">{to ? rangeTitle(to, to, gran) : '—'}</span></div>
+        {calendar('to', viewR, setViewR)}
+      </div>
+    </div>
+  )
 
   const tab = GRAN_TABS.find((t) => t.id === gran0)!
   const apply = () => { if (draft.from && draft.to) onChange(draft); setOpen(false) }
@@ -222,9 +227,9 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
         <IChevron width={13} height={13} className={`ml-auto shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
       {open && (
-        <div className="animate-scale-in absolute right-0 top-full z-40 mt-1.5 w-[340px] rounded-xl border border-ink-600 bg-ink-850 p-3 shadow-card">
+        <div className="animate-scale-in absolute right-0 top-full z-40 mt-1.5 w-[620px] max-w-[calc(100vw-2rem)] rounded-xl border border-ink-600 bg-ink-850 p-3 shadow-card">
           <div className="mb-1 text-[11px] text-fg-500">Детализация</div>
-          <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg border border-ink-700 bg-ink-900 p-0.5">
+          <div className="mb-3 grid grid-cols-6 gap-1 rounded-lg border border-ink-700 bg-ink-900 p-0.5">
             {GRAN_TABS.map((t) => (
               <button key={t.id} type="button" onClick={() => setGran(t.id)}
                 className={`h-8 rounded-md text-xs ${gran === t.id ? 'bg-brand-500/20 font-semibold text-fg-50' : 'text-fg-300 hover:bg-ink-800'}`}>{t.label}</button>

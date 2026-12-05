@@ -7,16 +7,14 @@ import { Granularity, PeriodRows, Position, Series, addDays, bucketOf, buildPosi
 import MultiSelectFilter from '../components/MultiSelectFilter'
 import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint, InfoTip } from '../components/ui'
-import { ISearch, ISort, IChevron, ISync, ICheck, IClose, IDownload } from '../components/icons'
+import { ISearch, ISort, IChevron, ISync, ICheck, IClose, IDownload, IArrowUp, IArrowDown } from '../components/icons'
 import { periodTitle } from '../components/PeriodPicker'
-import FilterDropdown from '../components/FilterDropdown'
 import PositionDrill from '../components/PositionDrill'
 import DynamicsPeriodPicker, { snapRange, rangeTitle } from '../components/DynamicsPeriodPicker'
 
 interface Loaded { period: string; data: any; matching: any }
 
 const GRAN: { id: Granularity; label: string }[] = [{ id: 'day', label: 'По дням' }, { id: 'week', label: 'По неделям' }, { id: 'month', label: 'По месяцам' }, { id: 'quarter', label: 'По кварталам' }, { id: 'halfyear', label: 'По полугодиям' }, { id: 'year', label: 'По годам' }]
-const SORTS: { id: 'step' | 'impact' | 'total' | 'rest'; label: string }[] = [{ id: 'step', label: 'Рост цены, %' }, { id: 'total', label: 'Рост за период, %' }, { id: 'rest', label: 'Точка А–Я' }]
 
 /** Выбор позиции: поле с подсказками (без родного списка браузера — он рисуется по-разному и ломает ровность). */
 function ProductPicker({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: { name: string; count: number }[] }) {
@@ -119,7 +117,9 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const [q, setQ] = useState('')
   const [supSel, setSupSel] = useState<Set<string>>(new Set())
   const [trend, setTrend] = useState<'all' | 'up' | 'down' | 'flat' | 'single' | 'stale'>('all')
-  const [sort, setSort] = useState<'step' | 'impact' | 'total' | 'rest'>('step')
+  // сортировка — кликом по заголовку колонки, как в «Проверке цен» (5.12.2026: выпадающий «Сортировать» был непонятен); по умолчанию — Δ, сильнее выросшие сверху
+  const [sort, setSort] = useState<{ key: 'step' | 'rest' | 'product'; dir: 1 | -1 }>({ key: 'step', dir: -1 })
+  const toggleSort = (key: 'step' | 'rest' | 'product') => setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: key === 'step' ? -1 : 1 }))
   const [limit, setLimit] = useState(100)
   const detailRef = useRef<HTMLDivElement>(null)
   const [loaded, setLoaded] = useState<Loaded[]>([])
@@ -242,14 +242,16 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   }, [base])
   const visible = useMemo(() => {
     const list = base.filter((p) => trend === 'all' || trendOf(p) === trend)
-    const num = (v: number | null) => (v == null ? -Infinity : v)
-    const cmp: Record<typeof sort, (a: Position, b: Position) => number> = {
-      step: (a, b) => num(b.stepPct) - num(a.stepPct),
-      impact: (a, b) => num(b.impact) - num(a.impact),
-      total: (a, b) => num(b.totalPct) - num(a.totalPct),
-      rest: (a, b) => venueLabel(a.restaurant).localeCompare(venueLabel(b.restaurant), 'ru') || a.product.localeCompare(b.product, 'ru'),
+    const d = sort.dir
+    const cmp = (a: Position, b: Position): number => {
+      if (sort.key === 'step') {
+        if (a.stepPct == null || b.stepPct == null) return a.stepPct == null ? (b.stepPct == null ? 0 : 1) : -1 // без Δ — всегда в конце
+        return d * (a.stepPct - b.stepPct)
+      }
+      if (sort.key === 'rest') return d * (venueLabel(a.restaurant).localeCompare(venueLabel(b.restaurant), 'ru') || a.product.localeCompare(b.product, 'ru'))
+      return d * a.product.localeCompare(b.product, 'ru')
     }
-    return [...list].sort((a, b) => cmp[sort](a, b) || a.product.localeCompare(b.product, 'ru'))
+    return [...list].sort((a, b) => cmp(a, b) || a.product.localeCompare(b.product, 'ru'))
   }, [base, trend, sort, venueLabel])
   const restaurantOptions = useMemo(() => {
     const hasCity = restaurantNames.some((n) => cityOf.get(n))
@@ -421,10 +423,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
             title="Динамика цен по всем позициям"
             right={
               <div className="flex items-center gap-2 text-xs text-fg-400">
-                <InfoTip text={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Δ» — последняя цена по сравнению с предпоследней закупкой этой позиции · фильтр «Все / Выросла / Снизилась» — плитки сверху · нажмите на строку — каждая поставка по датам`} />
-                Сортировать
-                <FilterDropdown label="Сортировать" icon={ISort} noAll wide value={SORTS.find((o) => o.id === sort)!.label} options={SORTS.map((o) => o.label)}
-                  onChange={(l) => { const o = SORTS.find((x) => x.label === l); if (o) setSort(o.id) }} />
+                <InfoTip text={`Позиция = точка + поставщик + фасовка, цена за единицу, ₸ · «Δ» — последняя цена по сравнению с предпоследней закупкой этой позиции · сортировка — клик по заголовку «Позиция», «Точка» или «Δ» (стрелка — направление) · фильтр «Все / Выросла / Снизилась» — плитки сверху · нажмите на строку — каждая поставка по датам`} />
               </div>
             }
           >
@@ -437,9 +436,9 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
             <div ref={tableBoxRef} style={{ maxHeight: boxH ?? undefined }} onScroll={(e) => { const el = e.currentTarget; if (visible.length > limit && el.scrollTop + el.clientHeight > el.scrollHeight - 300) setLimit((n) => n + 200) }} className={`overflow-auto rounded-lg border border-ink-700/50 ${boxH ? '' : 'max-h-[70vh]'}`}>
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-ink-850"><tr className="text-left text-xs text-fg-500 [&>th]:shadow-[inset_0_-1px_0_rgb(var(--brand-500)/0.2)]">
-                  <th className="sticky left-0 z-[2] bg-ink-850 py-2 pl-2 pr-2">Позиция</th><th className="pr-2">Точка</th>
+                  <th className="sticky left-0 z-[2] bg-ink-850 py-2 pl-2 pr-2"><SortHead label="Позиция" on={sort.key === 'product'} dir={sort.dir} onClick={() => toggleSort('product')} /></th><th className="pr-2"><SortHead label="Точка" on={sort.key === 'rest'} dir={sort.dir} onClick={() => toggleSort('rest')} /></th>
                   {shownBuckets.map((b) => <th key={b.key} title={b.label} className="pr-2 text-right whitespace-nowrap">{b.label.replace(/^([А-Яа-я]{3})[А-Яа-я]* (\d{4})$/, '$1 $2').replace(/^Нед\. с (\d{2}\.\d{2})\.\d{4}$/, 'нед. $1').replace(/^(\d{2}\.\d{2})\.\d{4}$/, '$1')}</th>)}
-                  <th className="pr-2 text-right whitespace-nowrap" title="Как изменилась цена последней закупки по сравнению с предпоследней закупкой этой позиции">Δ <span className="text-[10px] font-normal text-fg-600">(последний к предпоследнему)</span></th>
+                  <th className="pr-2 text-right whitespace-nowrap" title="Δ — как изменилась цена последней закупки по сравнению с предпоследней (последний к предпоследнему). Нажмите, чтобы сортировать: ↓ — сильнее выросшие сверху, ↑ — сильнее снизившиеся сверху"><SortHead label="Δ" right on={sort.key === 'step'} dir={sort.dir} onClick={() => toggleSort('step')} /></th>
                 </tr></thead>
                 <tbody>{visible.slice(0, limit).map((p) => {
                   const t = trendOf(p), tone = t === 'up' ? 'text-bad' : t === 'down' ? 'text-good' : 'text-fg-400'
@@ -564,6 +563,16 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
 
 
 /** Плитка итога: как в «Проверке цен», но с цветной полоской слева и пояснением под числом. */
+/** заголовок колонки с сортировкой (как в «Проверке цен»): ⇅ — не выбрано, ↑ — по возрастанию, ↓ — по убыванию */
+function SortHead({ label, on, dir, onClick, right = false }: { label: string; on: boolean; dir: 1 | -1; onClick: () => void; right?: boolean }) {
+  return (
+    <button type="button" onClick={onClick} className={`inline-flex items-center gap-1 hover:text-fg-300 ${right ? 'flex-row-reverse' : ''} ${on ? 'text-fg-200' : ''}`}>
+      <span>{label}</span>
+      {on ? (dir === 1 ? <IArrowUp width={14} height={14} className="text-brand-300" /> : <IArrowDown width={14} height={14} className="text-brand-300" />) : <ISort width={14} height={14} className="text-fg-500" />}
+    </button>
+  )
+}
+
 /** плитка итогов — она же фильтр таблицы (4.12.2026: чипы «Все / Выросла / Снизилась» над таблицей убраны, выбор — по плитке) */
 function DynStat({ label, value, hint, tone, delay = 0, active = false, onClick }: { label: string; value: string; hint: string; tone: 'slate' | 'bad' | 'good'; delay?: number; active?: boolean; onClick?: () => void }) {
   const val = tone === 'bad' ? 'text-bad' : tone === 'good' ? 'text-good' : 'text-fg-50'
