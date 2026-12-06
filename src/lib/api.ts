@@ -341,7 +341,7 @@ export async function deleteMatrixSnapshot(period: string, tab?: string): Promis
     return r.ok && (await r.json()).ok === true
   } catch { return false }
 }
-export interface SnapshotMeta { period: string; periodLabel: string; fixedTargets?: string[]; fixedAt?: string | null; legacyCities?: string[] }
+export interface SnapshotMeta { period: string; periodLabel: string; fixedTargets?: string[]; fixedAt?: string | null }
 export interface TabSnapshotMeta { tab: string; period: string; periodLabel: string; fixed?: boolean; fixedAt?: string | null }
 export const fetchMatrixSnapshots = () => get<{ periods: SnapshotMeta[]; tabs?: TabSnapshotMeta[]; syncedAt?: Record<string, string>; sheets?: Record<string, boolean>; tabsByTarget?: Record<string, string[]> }>('/api/matrix/snapshots')
 

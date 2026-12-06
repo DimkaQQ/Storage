@@ -840,10 +840,10 @@ function fixMatrixFromBase(req, res, { orgId, period, tab, target }) {
   // Своего снимка у периода нет, но на его даты уже действует другой сохранённый (например, сохраняем 3–10 ноя для Алматы, а ноябрь
   // сохранён для Астаны): основой берём ТОТ снимок, и сохранённые в нём города остаются из него (legacy) — иначе новый, более узкий
   // снимок отдал бы другому городу на эти дни живые цены вместо сохранённых.
-  let inherited = null, r0period = null
+  let inherited = null
   if (!prevSnap) {
     const r = resolveMatrixFor(orgId, period, { withTabs: false, allowLater: false })
-    if (r.snapshotPeriod && r.snapshotPeriod !== period) { inherited = getMatrixSnapshot(orgId, r.snapshotPeriod); r0period = r.snapshotPeriod }
+    if (r.snapshotPeriod && r.snapshotPeriod !== period) inherited = getMatrixSnapshot(orgId, r.snapshotPeriod)
   }
   const basis = prevSnap ?? inherited ?? base
   // область замены — и рестораны города, которые были в основе (вкладку удалили из таблицы — её строки не должны остаться в снимке)
@@ -870,14 +870,12 @@ function fixMatrixFromBase(req, res, { orgId, period, tab, target }) {
         ? [...inherited.fixedTargets, ...(Array.isArray(inherited.legacyTargets) ? inherited.legacyTargets : inherited.tabsByTarget ? Object.keys(inherited.tabsByTarget) : ALL_CITIES)]
         : inherited.tabsByTarget ? Object.keys(inherited.tabsByTarget) : ALL_CITIES
       merged.legacyTargets = [...new Set(keepOld)].filter((t) => t !== target)
-      merged.legacyFrom = r0period // цены этих городов лежат и в том снимке — удаление этого ничего не теряет
     } else merged.legacyTargets = prevFixed === null
       ? (prevSnap.tabsByTarget ? Object.keys(prevSnap.tabsByTarget) : ALL_CITIES).filter((t) => t !== target)
       : (Array.isArray(prevSnap?.legacyTargets) ? prevSnap.legacyTargets
         : prevSnap ? (prevSnap.tabsByTarget ? Object.keys(prevSnap.tabsByTarget) : ALL_CITIES) : []).filter((t) => t !== target) // нет legacyTargets — старый снимок: все города его
   }
   merged.legacyTargets = merged.legacyTargets.filter((t) => !merged.fixedTargets.includes(t))
-  if (!inherited && prevSnap?.legacyFrom) merged.legacyFrom = prevSnap.legacyFrom
   saveMatrixSnapshot(orgId, period, merged)
   // «весь город» за тот же период перекрывает прежние отдельные фиксации ресторанов этого города за него
   const mine = new Set(cityTabs.map(normKey))
@@ -927,52 +925,15 @@ app.get('/api/matching', requireAuth, (req, res) => {
   res.json(matching ? { ...matching, snapshotPeriod, snapshotLabel: snapshotPeriod ? periodLabelFor(snapshotPeriod) : null, tabSnapshots, fixedCities } : null)
 })
 
-/**
- * Города, чьи ранее сохранённые цены лежат ТОЛЬКО в этом снимке (удалишь файл — пропадут): legacyTargets (у старых снимков без них —
- * все города снимка; без tabsByTarget — оба города) минус свои fixedTargets. Если снимок взял их из другого (legacyFrom), а тот всё ещё
- * держит эти города (своей фиксацией или старыми ценами) — они не «только здесь».
- */
 const ALL_CITIES = ['almaty', 'astana']
-function snapshotLegacyCities(orgId, snap) {
-  if (!snap || !Array.isArray(snap.fixedTargets)) return []
-  const own = Array.isArray(snap.legacyTargets) ? snap.legacyTargets : snap.tabsByTarget ? Object.keys(snap.tabsByTarget) : ALL_CITIES
-  const legacy = own.filter((t) => !snap.fixedTargets.includes(t))
-  if (!legacy.length || !snap.legacyFrom) return legacy
-  const parent = getMatrixSnapshot(orgId, snap.legacyFrom)
-  if (!parent) return legacy
-  const parentHolds = !Array.isArray(parent.fixedTargets) ? (parent.tabsByTarget ? Object.keys(parent.tabsByTarget) : ALL_CITIES)
-    : [...parent.fixedTargets, ...(Array.isArray(parent.legacyTargets) ? parent.legacyTargets : parent.tabsByTarget ? Object.keys(parent.tabsByTarget) : ALL_CITIES)]
-  return legacy.filter((t) => !parentHolds.includes(t))
-}
-// для списка снимков: файлы большие — пересчитываем, только когда изменился сам снимок или тот, откуда он взял цены
-const legacyCache = new Map()
-function legacyCitiesCached(orgId, period) {
-  const key = `${orgId}|${period}`, at = snapshotMeta(orgId, period).fixedAt
-  const c = legacyCache.get(key)
-  if (c && c.at === at && (!c.from || snapshotMeta(orgId, c.from).fixedAt === c.fromAt)) return c.val
-  const snap = getMatrixSnapshot(orgId, period)
-  const from = snap?.legacyFrom ?? null
-  const val = snapshotLegacyCities(orgId, snap)
-  legacyCache.set(key, { at, from, fromAt: from ? snapshotMeta(orgId, from).fixedAt : null, val })
-  return val
-}
 
 app.delete('/api/matrix/snapshots', requireAuth, requireLevel(5), (req, res) => {
   const period = String(req.query.period ?? '')
   if (!MATRIX_SNAPSHOTS || !isValidPeriod(period)) return res.status(400).json({ ok: false, message: 'Некорректный период' })
   const tab = typeof req.query.tab === 'string' && req.query.tab ? req.query.tab : null
-  // снять ФИКСАЦИЮ матрицы может любой пользователь (как и зафиксировать); старые сохранённые цены (авто-копии прошлых месяцев,
-  // цены за отрезки — без отметки фиксации) удаляет только админ: восстановить их потом нечем
+  // удалять любые сохранённые матрицы могут роли 5 и 6 (решение заказчика 5.12.2026)
   // уже удалили (другой пользователь) — удалять нечего, это не ошибка прав
   if (!(tab ? getMatrixTabSnapshot(req.auth.orgId, tab, period) : getMatrixSnapshot(req.auth.orgId, period))) return res.json({ ok: true, missing: true })
-  if (!(req.auth.level >= 6)) {
-    const snap = tab ? null : getMatrixSnapshot(req.auth.orgId, period)
-    const fixed = tab ? getMatrixTabSnapshot(req.auth.orgId, tab, period)?.fixed === true : (snap?.fixedTargets?.length ?? 0) > 0
-    if (!fixed) return res.status(403).json({ ok: false, message: 'Удалять ранее сохранённые цены может только роль 6' })
-    // в том же файле — старые цены другого города (авто-копия прошлого месяца): удаление стёрло бы и их, восстановить нечем
-    const legacy = snapshotLegacyCities(req.auth.orgId, snap)
-    if (legacy.length) return res.status(403).json({ ok: false, message: 'В этом периоде лежат и ранее сохранённые цены другого города — удалить может только роль 6' })
-  }
   const okDel = tab ? deleteMatrixTabSnapshot(req.auth.orgId, tab, period) : deleteMatrixSnapshot(req.auth.orgId, period)
   if (okDel) audit(req, CAT.PRICES, 'Удалил сохранённую матрицу', `за ${periodLabelFor(period)}${tab ? `, вкладка ${tab}` : ''}`)
   res.json({ ok: okDel })
@@ -981,8 +942,7 @@ app.get('/api/matrix/snapshots', requireAuth, (req, res) => {
   const orgId = req.auth.orgId
   res.json({
     // fixedTargets — какие города зафиксированы этим снимком за месяц; fixedAt — время записи снимка
-    // legacyCities — города, чьи старые цены лежат только в этом снимке («удалить вложенные?» такие не предлагает)
-    periods: !MATRIX_SNAPSHOTS ? [] : listMatrixSnapshots(orgId).map((p) => ({ period: p, periodLabel: periodLabelFor(p), ...snapshotMeta(orgId, p), legacyCities: legacyCitiesCached(orgId, p) })),
+    periods: !MATRIX_SNAPSHOTS ? [] : listMatrixSnapshots(orgId).map((p) => ({ period: p, periodLabel: periodLabelFor(p), ...snapshotMeta(orgId, p)})),
     tabs: !MATRIX_SNAPSHOTS ? [] : listMatrixTabSnapshots(orgId).map((t) => ({ ...t, periodLabel: periodLabelFor(t.period), fixedAt: t.fixedAt ?? null })),
     // когда матрица города последний раз обновлялась из Google-таблицы («Обновить») — фиксация берёт именно её
     syncedAt: getMatrix(orgId)?.syncedAt ?? {},
