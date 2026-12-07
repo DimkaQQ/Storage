@@ -87,9 +87,9 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
     <div className="animate-fade-in space-y-3 rounded-xl border border-brand-500/30 bg-ink-900/60 p-3 sm:p-4" onClick={(e) => e.stopPropagation()}>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
         <Stat label="Поставок" value={fmt(d.length)} sub={stats.jumps ? `цена менялась ${stats.jumps} раз` : 'цена не менялась'} />
-        <Stat label="Мин. – макс." value={stats.min === stats.max ? money(stats.min) : `${money(stats.min)} – ${money(stats.max)}`} sub={stats.spread ? `разброс ${pct(stats.spread).replace('+', '')}` : undefined} cls={stats.spread && stats.spread > FLAT_EPS ? 'text-warn' : ''} />
+        <Stat label="Мин. – макс." value={stats.min === stats.max ? money(stats.min) : `${money(stats.min)} – ${money(stats.max)}`} sub={stats.spread ? `разница ${pct(stats.spread).replace('+', '')}` : undefined} cls={stats.spread && stats.spread > FLAT_EPS ? 'text-warn' : ''} />
         <Stat label="Средняя (по объёму)" value={money(stats.avg)} sub={`всего ${q3(stats.qty)} · ${money(stats.sum)}`} />
-        <Stat label="Последняя" value={money(last.unit)} sub={dayLabel(last)} />
+        <Stat label="Последняя цена" value={money(last.unit)} sub={dayLabel(last)} />
         <button onClick={onChart} className="rounded-lg border border-ink-700 bg-ink-850 px-3 py-2 text-left text-sm text-brand-300 hover:border-brand-500/50">График по товару<div className="text-[11px] text-fg-500">все точки и поставщики</div></button>
       </div>
 
