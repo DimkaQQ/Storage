@@ -87,7 +87,7 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
     <div className="animate-fade-in space-y-3 rounded-xl border border-brand-500/30 bg-ink-900/60 p-3 sm:p-4" onClick={(e) => e.stopPropagation()}>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
         <Stat label="Поставок" value={fmt(d.length)} sub={stats.jumps ? `цена менялась ${stats.jumps} раз` : 'цена не менялась'} />
-        <Stat label="Мин. – макс." value={stats.min === stats.max ? money(stats.min) : `${money(stats.min)} – ${money(stats.max)}`} sub={stats.spread ? `разница ${pct(stats.spread).replace('+', '')}` : undefined} cls={stats.spread && stats.spread > FLAT_EPS ? 'text-warn' : ''} />
+        <Stat label="Мин. цена – макс. цена" value={stats.min === stats.max ? money(stats.min) : `${money(stats.min)} – ${money(stats.max)}`} sub={stats.spread ? `разница ${pct(stats.spread).replace('+', '')}` : undefined} cls={stats.spread && stats.spread > FLAT_EPS ? 'text-warn' : ''} />
         <Stat label="Средняя (по объёму)" value={money(stats.avg)} sub={`всего ${q3(stats.qty)} · ${money(stats.sum)}`} />
         <Stat label="Последняя цена" value={money(last.unit)} sub={dayLabel(last)} />
         <button onClick={onChart} className="rounded-lg border border-ink-700 bg-ink-850 px-3 py-2 text-left text-sm text-brand-300 hover:border-brand-500/50">График по товару<div className="text-[11px] text-fg-500">все точки и поставщики</div></button>
@@ -161,7 +161,7 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
         ) : (
           <table className="w-full text-sm">
             <thead className="sticky top-0 z-10 bg-ink-850 text-left text-xs text-fg-500">
-              <tr><th className="py-2 pl-3 pr-2">{LEVEL_LABEL[level]}</th><th className="pr-2 text-right">Поставок</th><th className="pr-2 text-right">Кол-во</th><th className="pr-2 text-right">Сумма</th><th className="pr-2 text-right">Средняя цена</th><th className="pr-2 text-right">Мин. – макс.</th><th className="pr-3 text-right">К прошлому</th></tr>
+              <tr><th className="py-2 pl-3 pr-2">{LEVEL_LABEL[level]}</th><th className="pr-2 text-right">Поставок</th><th className="pr-2 text-right">Кол-во</th><th className="pr-2 text-right">Сумма</th><th className="pr-2 text-right">Средняя цена</th><th className="pr-2 text-right">Мин. цена – макс. цена</th><th className="pr-3 text-right">К прошлому</th></tr>
             </thead>
             <tbody>
               {levelGroups.map((g) => {
