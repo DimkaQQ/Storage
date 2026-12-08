@@ -76,6 +76,14 @@ export function rangeTitle(from: string, to: string, g: Granularity): string {
   return `${unitLabel(a, g, !sameYear || g === 'year')} – ${unitLabel(b, g)}`
 }
 
+/** Подпись на кнопке — полными датами с годом: «1 окт 2026 – 8 дек 2026» (8.12.2026, решение заказчика); конец — не позже сегодня. */
+export function datesTitle(from: string, to: string): string {
+  if (!from || !to) return 'Выберите период'
+  const today = todayStr(), end = to < today || from > today ? to : today // весь отрезок в будущем — показываем как есть
+  const f = (d: string) => `${+d.slice(8)} ${MONTHS_G[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`
+  return from === end ? f(from) : `${f(from)} – ${f(end)}`
+}
+
 export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0, loaded, onChange }: {
   gran: Granularity; from: string; to: string
   /** загруженные периоды [начало, конец] — для отметок «есть данные» */
@@ -225,12 +233,12 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
   const tab = GRAN_TABS.find((t) => t.id === gran0)!
   const apply = () => { if (draft.from && draft.to) onChange(draft); setOpen(false) }
   return (
-    <div ref={box} className="relative min-w-[200px] shrink">
-      <button type="button" onClick={() => { if (!open) setDraft({ gran: gran0, from: from0, to: to0 }); setOpen((v) => !v) }} title={`Период и детализация: ${tab.plural}, ${rangeTitle(from0, to0, gran0)}`}
-        className={`flex h-10 w-full min-w-0 items-center gap-2 rounded-lg border bg-ink-900/60 px-3 text-sm text-fg-100 hover:border-ink-500 ${open ? 'border-brand-500' : 'border-ink-600'}`}>
-        <IClock width={15} height={15} className="hidden shrink-0 text-fg-500 xl:block" />
-        <span className="shrink-0 text-fg-400">Выбрать период:</span>
-        <span className="min-w-0 truncate font-medium">{rangeTitle(from0, to0, gran0)}</span>
+    <div ref={box} className="relative shrink-0">
+      {/* без подписи «Выбрать период:» (занимала полкнопки) — сразу даты целиком, с годом; что за кнопка — в подсказке */}
+      <button type="button" onClick={() => { if (!open) setDraft({ gran: gran0, from: from0, to: to0 }); setOpen((v) => !v) }} title={`Период и детализация: ${tab.plural}, ${rangeTitle(from0, to0, gran0)}. Нажмите, чтобы выбрать период`}
+        className={`flex h-10 w-full min-w-0 items-center gap-2 whitespace-nowrap rounded-lg border bg-ink-900/60 px-3 text-sm text-fg-100 hover:border-ink-500 ${open ? 'border-brand-500' : 'border-ink-600'}`}>
+        <IClock width={15} height={15} className="shrink-0 text-fg-500" />
+        <span className="font-medium tabular-nums">{datesTitle(from0, to0)}</span>
         <IChevron width={13} height={13} className={`ml-auto shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
       {open && (
