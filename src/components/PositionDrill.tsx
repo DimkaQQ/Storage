@@ -75,8 +75,8 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
   const x = (i: number) => (d.length === 1 ? W / 2 : PAD + (i / (d.length - 1)) * (W - 2 * PAD))
   const path = d.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v.unit).toFixed(1)}`).join(' ')
 
-  const Stat = ({ label, value, sub, cls = '' }: { label: string; value: string; sub?: string; cls?: string }) => (
-    <div className="rounded-lg border border-ink-700 bg-ink-850 px-3 py-2">
+  const Stat = ({ label, value, sub, cls = '' }: { label: string; value: string; sub?: React.ReactNode; cls?: string }) => (
+    <div className="flex flex-col items-center justify-center rounded-lg border border-ink-700 bg-ink-850 px-3 py-2 text-center">
       <div className="text-[11px] text-fg-500">{label}</div>
       <div className={`text-sm font-semibold tabular-nums text-fg-50 ${cls}`}>{value}</div>
       {sub && <div className="text-[11px] text-fg-500">{sub}</div>}
@@ -88,9 +88,9 @@ export default function PositionDrill({ p, gran, onChart }: { p: Position; gran:
       <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
         <Stat label="Поставок" value={fmt(d.length)} sub={stats.jumps ? `цена менялась ${stats.jumps} раз` : 'цена не менялась'} />
         <Stat label="Мин. цена – макс. цена" value={stats.min === stats.max ? money(stats.min) : `${money(stats.min)} – ${money(stats.max)}`} sub={stats.spread ? `разница ${pct(stats.spread).replace('+', '')}` : undefined} cls={stats.spread && stats.spread > FLAT_EPS ? 'text-warn' : ''} />
-        <Stat label="Средняя (по объёму)" value={money(stats.avg)} sub={`всего ${q3(stats.qty)} · ${money(stats.sum)}`} />
+        <Stat label="Средняя цена" value={money(stats.avg)} sub={<><div>Количество: {q3(stats.qty)}</div><div>Закупили на сумму: {money(stats.sum)}</div></>} />
         <Stat label="Последняя цена" value={money(last.unit)} sub={dayLabel(last)} />
-        <button onClick={onChart} className="rounded-lg border border-ink-700 bg-ink-850 px-3 py-2 text-left text-sm text-brand-300 hover:border-brand-500/50">График по товару<div className="text-[11px] text-fg-500">все точки и поставщики</div></button>
+        <button onClick={onChart} className="rounded-lg border border-ink-700 bg-ink-850 px-3 py-2 text-center text-sm text-brand-300 hover:border-brand-500/50">График по товару<div className="text-[11px] text-fg-500">все точки и поставщики</div></button>
       </div>
 
       {d.length > 1 && (
