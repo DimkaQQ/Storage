@@ -451,8 +451,9 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-ink-850"><tr className="text-left text-xs text-fg-500 [&>th]:shadow-[inset_0_-1px_0_rgb(var(--brand-500)/0.2)]">
                   <th className="sticky left-0 z-[2] bg-ink-850 py-2 pl-2 pr-2"><SortHead label="Позиция" on={sort.key === 'product'} dir={sort.dir} onClick={() => toggleSort('product')} /></th><th className="pr-2"><SortHead label="Точка" on={sort.key === 'rest'} dir={sort.dir} onClick={() => toggleSort('rest')} /></th>
-                  {shownBuckets.map((b) => <th key={b.key} title={b.label} className="pr-2 text-right whitespace-nowrap">{b.label.replace(/^([А-Яа-я]{3})[А-Яа-я]* (\d{4})$/, '$1 $2').replace(/^Нед\. с (\d{2}\.\d{2})\.\d{4}$/, 'нед. $1').replace(/^(\d{2}\.\d{2})\.\d{4}$/, '$1')}</th>)}
-                  <th className="pr-2 text-right whitespace-nowrap" title="Δ — как изменилась цена последней закупки по сравнению с предпоследней (последний к предпоследнему). Нажмите, чтобы сортировать: ↓ — сильнее выросшие сверху, ↑ — сильнее снизившиеся сверху"><SortHead label="Δ" right on={sort.key === 'step'} dir={sort.dir} onClick={() => toggleSort('step')} /></th>
+                  {/* колонки дат разделены вертикальными полосами (8.12.2026: при многих днях цифры сливались), через одну — лёгкая подложка */}
+                  {shownBuckets.map((b, i) => <th key={b.key} title={b.label} className={`${COL} text-right whitespace-nowrap ${i % 2 ? COL_ALT : ''}`}>{b.label.replace(/^([А-Яа-я]{3})[А-Яа-я]* (\d{4})$/, '$1 $2').replace(/^Нед\. с (\d{2}\.\d{2})\.\d{4}$/, 'нед. $1').replace(/^(\d{2}\.\d{2})\.\d{4}$/, '$1')}</th>)}
+                  <th className={`${COL} text-right whitespace-nowrap`} title="Δ — как изменилась цена последней закупки по сравнению с предпоследней (последний к предпоследнему). Нажмите, чтобы сортировать: ↓ — сильнее выросшие сверху, ↑ — сильнее снизившиеся сверху"><SortHead label="Δ" right on={sort.key === 'step'} dir={sort.dir} onClick={() => toggleSort('step')} /></th>
                 </tr></thead>
                 <tbody>{visible.slice(0, limit).map((p) => {
                   const t = trendOf(p), tone = t === 'up' ? 'text-bad' : t === 'down' ? 'text-good' : 'text-fg-400'
@@ -462,14 +463,14 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                       title="Нажмите, чтобы увидеть каждую поставку" className={`cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-ink-800/40 ${openKey === p.key || (p.key === selKey && p.product === product) ? 'bg-brand-500/10' : ''}`}>
                       <td className={`sticky left-0 z-[1] max-w-[170px] py-2 pl-2 pr-2 ${openKey === p.key || (p.key === selKey && p.product === product) ? 'bg-ink-800' : 'bg-ink-850'}`}><div className="flex min-w-0 items-start gap-1"><IChevron width={13} height={13} className={`mt-1 shrink-0 text-fg-500 transition-transform ${openKey === p.key ? 'rotate-90 text-brand-300' : ''}`} /><div className="min-w-0"><div className="truncate font-medium text-fg-100" title={p.product}>{p.product}</div><div className="truncate text-xs text-fg-500" title={`${p.supplier}${p.pack ? ' · ' + p.pack : ''}`}>{p.supplier}{p.pack ? ` · ${p.pack}` : ''}</div></div></div></td>
                       <td className="max-w-[90px] truncate pr-2" title={venueLabel(p.restaurant)}>{venueLabel(p.restaurant)}</td>
-                      {shownBuckets.map((b) => {
+                      {shownBuckets.map((b, i) => {
                         const c = p.cells.get(b.key)
-                        if (!c) return <td key={b.key} className="pr-2 text-right text-fg-600">—</td>
+                        if (!c) return <td key={b.key} className={`${COL} text-right text-fg-600 ${i % 2 ? COL_ALT : ''}`}>—</td>
                         const idx = p.keys.indexOf(b.key), pv = idx > 0 ? p.cells.get(p.keys[idx - 1])!.fact : null
                         const d = pv ? (c.fact - pv) / pv : 0
-                        return <td key={b.key} title={c.covers} className={`pr-2 text-right tabular-nums whitespace-nowrap ${d > FLAT_EPS ? 'text-bad' : d < -FLAT_EPS ? 'text-good' : ''}`}>{money(c.fact)}</td>
+                        return <td key={b.key} title={c.covers} className={`${COL} text-right tabular-nums whitespace-nowrap ${i % 2 ? COL_ALT : ''} ${d > FLAT_EPS ? 'text-bad' : d < -FLAT_EPS ? 'text-good' : ''}`}>{money(c.fact)}</td>
                       })}
-                      <td className={`pr-2 whitespace-nowrap text-right tabular-nums ${tone}`}>{p.stepPct == null ? '—' : <>{pct(p.stepPct)}<div className="text-xs opacity-80">{signedMoney(p.stepAbs ?? 0)}</div></>}</td>
+                      <td className={`${COL} whitespace-nowrap text-right tabular-nums ${tone}`}>{p.stepPct == null ? '—' : <>{pct(p.stepPct)}<div className="text-xs opacity-80">{signedMoney(p.stepAbs ?? 0)}</div></>}</td>
                     </tr>
                     {openKey === p.key && <tr><td colSpan={shownBuckets.length + 3} className="pb-3 pt-1"><div className="sticky left-0" style={{ width: boxW ? boxW - 2 : undefined }}><PositionDrill key={gran} p={p} gran={gran} onChart={() => openPosition(p)} /></div></td></tr>}
                     </Fragment>)
@@ -588,6 +589,10 @@ function SortHead({ label, on, dir, onClick, right = false }: { label: string; o
 }
 
 /** плитка итогов — она же фильтр таблицы (4.12.2026: чипы «Все / Выросла / Снизилась» над таблицей убраны, выбор — по плитке) */
+// колонка даты в таблице «Динамики цен»: полоса слева, отступы с обеих сторон, не уже 76 px; COL_ALT — подложка через одну колонку
+const COL = 'border-l border-ink-700/70 px-2.5 min-w-[76px]'
+const COL_ALT = 'bg-ink-900/40'
+
 function DynStat({ label, value, hint, tone, delay = 0, active = false, onClick }: { label: string; value: string; hint: string; tone: 'slate' | 'bad' | 'good'; delay?: number; active?: boolean; onClick?: () => void }) {
   // выбранная плитка — полная заливка цветом плитки (8.12.2026, решение заказчика: «чтобы было заметно, что выбрано»)
   const val = active ? 'text-white' : tone === 'bad' ? 'text-bad' : tone === 'good' ? 'text-good' : 'text-fg-50'
