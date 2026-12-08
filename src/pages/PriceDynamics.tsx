@@ -123,6 +123,31 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const [sort, setSort] = useState<{ key: 'step' | 'rest' | 'product'; dir: 1 | -1 }>({ key: 'step', dir: -1 })
   const toggleSort = (key: 'step' | 'rest' | 'product') => setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: key === 'step' ? -1 : 1 }))
   const [limit, setLimit] = useState(100)
+  // ширина колонок «Позиция» и «Точка» — тянется мышкой за правый край заголовка (8.12.2026, как в «Проверке цен»); запоминается в браузере,
+  // двойной клик по краю — вернуть как было
+  const [nameW, setNameW] = useState(() => readDynCols()[0])
+  const [restW, setRestW] = useState(() => readDynCols()[1])
+  const startColResize = (which: 0 | 1, e: React.PointerEvent) => {
+    e.preventDefault(); e.stopPropagation()
+    const x0 = e.clientX, w0 = which ? restW : nameW, min = DYN_COL_MIN[which]
+    let last = w0
+    const move = (ev: PointerEvent) => { last = Math.min(600, Math.max(min, Math.round(w0 + ev.clientX - x0))); (which ? setRestW : setNameW)(last) }
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up)
+      document.body.style.cursor = ''; document.body.style.userSelect = ''
+      try { localStorage.setItem(DYN_COLS_KEY, JSON.stringify(which ? [nameW, last] : [last, restW])) } catch { /* не запомнится — не страшно */ }
+    }
+    document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none'
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
+  }
+  const resetColW = () => { setNameW(DYN_COL_DEFAULT[0]); setRestW(DYN_COL_DEFAULT[1]); try { localStorage.removeItem(DYN_COLS_KEY) } catch { /* ignore */ } }
+  const colResizer = (which: 0 | 1) => (
+    <span onPointerDown={(e) => startColResize(which, e)} onDoubleClick={(e) => { e.stopPropagation(); resetColW() }} onClick={(e) => e.stopPropagation()}
+      title="Потяните, чтобы изменить ширину колонки. Двойной клик — вернуть как было"
+      className="group/rs absolute -right-1.5 top-0 z-[3] flex h-full w-3 cursor-col-resize touch-none items-center justify-center">
+      <span className="h-1/2 w-px rounded bg-fg-600/60 transition-all group-hover/rs:h-full group-hover/rs:w-0.5 group-hover/rs:bg-brand-400" />
+    </span>
+  )
   const detailRef = useRef<HTMLDivElement>(null)
   const [loaded, setLoaded] = useState<Loaded[]>([])
   const [loading, setLoading] = useState(false)
@@ -450,7 +475,8 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
             <div ref={tableBoxRef} style={{ maxHeight: boxH ?? undefined }} onScroll={(e) => { const el = e.currentTarget; if (visible.length > limit && el.scrollTop + el.clientHeight > el.scrollHeight - 300) setLimit((n) => n + 200) }} className={`overflow-auto rounded-lg border border-ink-700/50 ${boxH ? '' : 'max-h-[70vh]'}`}>
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-ink-850"><tr className="text-left text-xs text-fg-500 [&>th]:shadow-[inset_0_-1px_0_rgb(var(--brand-500)/0.2)]">
-                  <th className="sticky left-0 z-[2] bg-ink-850 py-2 pl-2 pr-2"><SortHead label="Позиция" on={sort.key === 'product'} dir={sort.dir} onClick={() => toggleSort('product')} /></th><th className="pr-2"><SortHead label="Точка" on={sort.key === 'rest'} dir={sort.dir} onClick={() => toggleSort('rest')} /></th>
+                  <th style={{ width: nameW, minWidth: nameW, maxWidth: nameW }} className="sticky left-0 z-[2] bg-ink-850 py-2 pl-2 pr-2"><SortHead label="Позиция" on={sort.key === 'product'} dir={sort.dir} onClick={() => toggleSort('product')} />{colResizer(0)}</th>
+                  <th style={{ width: restW, minWidth: restW, maxWidth: restW }} className="relative px-2.5"><SortHead label="Точка" on={sort.key === 'rest'} dir={sort.dir} onClick={() => toggleSort('rest')} />{colResizer(1)}</th>
                   {/* колонки дат разделены вертикальными полосами (8.12.2026: при многих днях цифры сливались), через одну — лёгкая подложка */}
                   {shownBuckets.map((b, i) => <th key={b.key} title={b.label} className={`${COL} text-right whitespace-nowrap ${i % 2 ? COL_ALT : ''}`}>{b.label.replace(/^([А-Яа-я]{3})[А-Яа-я]* (\d{4})$/, '$1 $2').replace(/^Нед\. с (\d{2}\.\d{2})\.\d{4}$/, 'нед. $1').replace(/^(\d{2}\.\d{2})\.\d{4}$/, '$1')}</th>)}
                   <th className={`${COL} text-right whitespace-nowrap`} title="Δ — как изменилась цена последней закупки по сравнению с предпоследней (последний к предпоследнему). Нажмите, чтобы сортировать: ↓ — сильнее выросшие сверху, ↑ — сильнее снизившиеся сверху"><SortHead label="Δ" right on={sort.key === 'step'} dir={sort.dir} onClick={() => toggleSort('step')} /></th>
@@ -461,8 +487,8 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
                     <Fragment key={p.key}>
                     <tr tabIndex={0} aria-expanded={openKey === p.key} onClick={() => setOpenKey((k) => (k === p.key ? '' : p.key))} onKeyDown={(e) => { if (e.key === 'Enter') setOpenKey((k) => (k === p.key ? '' : p.key)) }}
                       title="Нажмите, чтобы увидеть каждую поставку" className={`cursor-pointer border-t border-ink-800 text-fg-200 hover:bg-ink-800/40 ${openKey === p.key || (p.key === selKey && p.product === product) ? 'bg-brand-500/10' : ''}`}>
-                      <td className={`sticky left-0 z-[1] max-w-[170px] py-2 pl-2 pr-2 ${openKey === p.key || (p.key === selKey && p.product === product) ? 'bg-ink-800' : 'bg-ink-850'}`}><div className="flex min-w-0 items-start gap-1"><IChevron width={13} height={13} className={`mt-1 shrink-0 text-fg-500 transition-transform ${openKey === p.key ? 'rotate-90 text-brand-300' : ''}`} /><div className="min-w-0"><div className="truncate font-medium text-fg-100" title={p.product}>{p.product}</div><div className="truncate text-xs text-fg-500" title={`${p.supplier}${p.pack ? ' · ' + p.pack : ''}`}>{p.supplier}{p.pack ? ` · ${p.pack}` : ''}</div></div></div></td>
-                      <td className="max-w-[90px] truncate pr-2" title={venueLabel(p.restaurant)}>{venueLabel(p.restaurant)}</td>
+                      <td style={{ width: nameW, minWidth: nameW, maxWidth: nameW }} className={`sticky left-0 z-[1] py-2 pl-2 pr-2 ${openKey === p.key || (p.key === selKey && p.product === product) ? 'bg-ink-800' : 'bg-ink-850'}`}><div className="flex min-w-0 items-start gap-1"><IChevron width={13} height={13} className={`mt-1 shrink-0 text-fg-500 transition-transform ${openKey === p.key ? 'rotate-90 text-brand-300' : ''}`} /><div className="min-w-0"><div className="truncate font-medium text-fg-100" title={p.product}>{p.product}</div><div className="truncate text-xs text-fg-500" title={`${p.supplier}${p.pack ? ' · ' + p.pack : ''}`}>{p.supplier}{p.pack ? ` · ${p.pack}` : ''}</div></div></div><span className="pointer-events-none absolute inset-y-0 right-0 w-px bg-ink-700/70" /></td>
+                      <td style={{ width: restW, minWidth: restW, maxWidth: restW }} className="truncate px-2.5" title={venueLabel(p.restaurant)}>{venueLabel(p.restaurant)}</td>
                       {shownBuckets.map((b, i) => {
                         const c = p.cells.get(b.key)
                         if (!c) return <td key={b.key} className={`${COL} text-right text-fg-600 ${i % 2 ? COL_ALT : ''}`}>—</td>
@@ -596,6 +622,18 @@ function SortHead({ label, on, dir, onClick, right = false }: { label: string; o
 }
 
 /** плитка итогов — она же фильтр таблицы (4.12.2026: чипы «Все / Выросла / Снизилась» над таблицей убраны, выбор — по плитке) */
+// «Позиция» и «Точка»: ширина по умолчанию и минимум, px; сохранённые ширины — в этом браузере
+const DYN_COLS_KEY = 'pricecheck-dyn-col-widths'
+const DYN_COL_DEFAULT: [number, number] = [220, 130]
+const DYN_COL_MIN: [number, number] = [140, 80]
+function readDynCols(): [number, number] {
+  try {
+    const v = JSON.parse(localStorage.getItem(DYN_COLS_KEY) || 'null')
+    if (Array.isArray(v) && v.length === 2 && v.every((x) => Number.isFinite(x))) return [Math.max(DYN_COL_MIN[0], v[0]), Math.max(DYN_COL_MIN[1], v[1])]
+  } catch { /* нет доступа к хранилищу */ }
+  return DYN_COL_DEFAULT
+}
+
 // колонка даты в таблице «Динамики цен»: полоса слева, отступы с обеих сторон, не уже 76 px; COL_ALT — подложка через одну колонку
 const COL = 'border-l border-ink-700/70 px-2.5 min-w-[76px]'
 const COL_ALT = 'bg-ink-900/40'
