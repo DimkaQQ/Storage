@@ -16,7 +16,7 @@ export default function UpdateProgress() {
         <span className="min-w-0 flex-1 truncate text-fg-200">{cancelling ? 'Отменяю — дожидаться текущий месяц не будем…' : updateStep || `Загружаю из iiko: ${p.current}`}</span>
         {p.total > 1 && <span className="shrink-0 tabular-nums text-fg-400">{p.done} из {p.total} мес.</span>}
         <button type="button" onClick={cancelUpdate} disabled={cancelling}
-          className="h-7 shrink-0 rounded-md border border-ink-600 bg-ink-900/60 px-3 text-xs text-fg-200 hover:border-bad/60 hover:text-bad disabled:opacity-50">
+          className="h-7 shrink-0 rounded-md bg-bad px-3 text-xs font-medium text-white shadow-sm hover:opacity-90 disabled:opacity-50">
           Отменить
         </button>
       </div>
