@@ -589,15 +589,18 @@ function SortHead({ label, on, dir, onClick, right = false }: { label: string; o
 
 /** плитка итогов — она же фильтр таблицы (4.12.2026: чипы «Все / Выросла / Снизилась» над таблицей убраны, выбор — по плитке) */
 function DynStat({ label, value, hint, tone, delay = 0, active = false, onClick }: { label: string; value: string; hint: string; tone: 'slate' | 'bad' | 'good'; delay?: number; active?: boolean; onClick?: () => void }) {
-  const val = tone === 'bad' ? 'text-bad' : tone === 'good' ? 'text-good' : 'text-fg-50'
-  const bar = tone === 'bad' ? 'bg-bad' : tone === 'good' ? 'bg-good' : 'bg-fg-600'
+  // выбранная плитка — полная заливка цветом плитки (8.12.2026, решение заказчика: «чтобы было заметно, что выбрано»)
+  const val = active ? 'text-white' : tone === 'bad' ? 'text-bad' : tone === 'good' ? 'text-good' : 'text-fg-50'
+  const bar = active ? 'bg-white/60' : tone === 'bad' ? 'bg-bad' : tone === 'good' ? 'bg-good' : 'bg-fg-600'
+  const fill = tone === 'bad' ? 'bg-bad' : tone === 'good' ? 'bg-good' : 'bg-brand-500'
+  const sub = active ? 'text-white/85' : 'text-fg-500'
   return (
-    <button type="button" onClick={onClick} aria-pressed={active} title={active ? 'Выбрано — показано в таблице' : 'Показать в таблице'}
-      className={`card card-hover animate-fade-up relative overflow-hidden py-3 pl-5 pr-4 text-left transition-colors ${active ? 'ring-2 ring-brand-500/70' : ''}`} style={{ animationDelay: `${delay}ms` }}>
+    <button type="button" onClick={onClick} aria-pressed={active} title={active ? 'Выбрано — показано в таблице (нажмите ещё раз, чтобы показать все)' : 'Показать в таблице'}
+      className={`card animate-fade-up relative overflow-hidden py-3 pl-5 pr-4 text-left transition-colors ${active ? `${fill} border-transparent shadow-lg [text-shadow:0_1px_2px_rgb(0_0_0/0.3)]` : 'card-hover'}`} style={{ animationDelay: `${delay}ms` }}>
       <span className={`absolute inset-y-3 left-0 w-1 rounded-r-full ${bar}`} />
-      <div className="text-[11px] text-fg-500">{label}</div>
+      <div className={`text-[11px] ${sub}`}>{label}</div>
       <div className={`mt-1 text-lg font-bold tabnum ${val}`}>{value}</div>
-      <div title={hint} className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-fg-500">{hint}</div>
+      <div title={hint} className={`mt-0.5 line-clamp-2 text-[11px] leading-snug ${sub}`}>{hint}</div>
     </button>
   )
 }
