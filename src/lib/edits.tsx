@@ -259,9 +259,13 @@ interface Ctx {
   syncing: boolean
   // «Обновить» в Проверке цен: закупки из iiko за открытый период + пересчёт. Матрица из Google-таблицы обновляется в «Сохранении матрицы»
   // period — за какие даты/месяц грузить из iiko (по умолчанию — открытый период); экран остаётся на открытом периоде
-  /** maxMonths — сколько месяцев периода грузить (по умолчанию 4; «Динамика цен» грузит всё окно, до 12) */
+  /** maxMonths — сколько месяцев периода грузить (по умолчанию 4; «Динамика цен» грузит всё окно, до 60) */
   updateAll: (city?: string | null, period?: string | null, maxMonths?: number) => Promise<{ ok: boolean; message: string }>
   updateStep: string
+  /** ход «Обновить iiko»: сколько месяцев из скольких, какой сейчас (полоска загрузки под кнопкой); null — не идёт */
+  updateProgress: { done: number; total: number; current: string } | null
+  /** «Отменить» загрузку: следующий месяц не начинается, текущий сервер дозагружает сам */
+  cancelUpdate: () => void
   // растёт, когда данные или матрица на сервере изменились (обновление, фиксация цен): по нему страницы сбрасывают свои кэши
   dataVersion: number
   // перечитать закупки/матрицу с сервера без запуска синка (когда обновление сделал другой пользователь)
@@ -533,8 +537,10 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // чуть позже — вызывающая сторона должна считать это неопределённостью,
   // не провалом, и не путать с содержимым st.lastResult от СОВСЕМ другого,
   // более раннего синка).
-  const pollUntilSyncDone = useCallback(async (): Promise<SyncStatus | null> => {
+  // stop() — «Отменить» под «Обновить iiko»: перестаём ждать сразу (null), сервер дозагружает свой месяц сам
+  const pollUntilSyncDone = useCallback(async (stop?: () => boolean): Promise<SyncStatus | null> => {
     for (let i = 0; i < 90; i++) {
+      if (stop?.()) return null
       const st = await fetchStatus()
       // st === null — разовый сетевой сбой (не "синк закончился") — раньше
       // это обрывало весь опрос и ложно трактовалось как готовый результат.
@@ -544,7 +550,8 @@ export function EditsProvider({ children }: { children: ReactNode }) {
         setStatus(st); setBackendOnline(true)
         if (!st.syncing) return st
       }
-      await new Promise((r) => setTimeout(r, 2000))
+      // ждём 2 с, но «Отменить» прерывает ожидание сразу (проверка каждые 200 мс)
+      for (let w = 0; w < 10; w++) { if (stop?.()) return null; await new Promise((r) => setTimeout(r, 200)) }
     }
     return null
   }, [])
@@ -644,12 +651,19 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // «Обновить» одной кнопкой: закупки из iiko за месяц(ы) открытого периода → пересчёт экрана (матрица — «Обновить матрицу» в «Сохранении матрицы»).
   // Ошибка одного шага не останавливает остальные — в итоге перечисляется, что не получилось.
   const [updateStep, setUpdateStep] = useState('')
+  const [updateProgress, setUpdateProgress] = useState<{ done: number; total: number; current: string } | null>(null)
+  const cancelRef = useRef(false)
+  const cancelUpdate = useCallback(() => { cancelRef.current = true; setUpdateStep('Отменяю…') }, [])
   const [dataVersion, setDataVersion] = useState(0)
   const bumpData = useCallback(() => setDataVersion((n) => n + 1), [])
   const updateAll = useCallback(async (city?: string | null, period?: string | null, maxMonths = 4): Promise<{ ok: boolean; message: string }> => {
     setSyncing(true)
+    cancelRef.current = false
     const key = period || periodKeyRef.current
     const problems: string[] = []
+    const MONTHS_RU = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь']
+    const monthName = (m: string) => `${MONTHS_RU[+m.slice(5, 7) - 1]} ${m.slice(0, 4)}`
+    let cancelled = false, done = 0, processed = 0 // done — загружено успешно, processed — пройдено месяцев (для полоски)
     try {
       let months: string[] = []
       const range = /^(\d{4})-(\d{2})-\d{2}\.\.(\d{4})-(\d{2})-\d{2}$/.exec(key)
@@ -663,30 +677,50 @@ export function EditsProvider({ children }: { children: ReactNode }) {
       }
       if (!months.length) problems.push('закупки: этот период нельзя загрузить из iiko (выберите месяц или даты)')
       if (range && months.length >= maxMonths && (Number(range[3]) * 12 + Number(range[4])) - (Number(range[1]) * 12 + Number(range[2])) >= maxMonths) problems.push(`обновлены только первые ${maxMonths} мес. периода`)
+      // много месяцев — сначала свежие: если отменить на середине, последние месяцы уже будут загружены
+      if (months.length > 4) months.reverse()
       let stopped = false
+      const stop = () => cancelRef.current
       for (const m of months) {
         if (stopped) break
-        setUpdateStep(`Закупки из iiko за ${m}…`)
+        if (stop()) { cancelled = true; break }
+        setUpdateProgress({ done: processed, total: months.length, current: monthName(m) })
+        setUpdateStep('') // какой месяц и сколько из скольких — в полоске под кнопкой (UpdateProgress), на кнопке — коротко «Обновляю…»
         let started = await triggerSync(m, city || undefined)
         // кто-то другой уже обновляет — дожидаемся его и запускаем своё (у него мог быть другой город или месяц)
         for (let tries = 0; started.busy && tries < 2; tries++) {
           setUpdateStep('Уже идёт обновление другого пользователя — жду…')
-          if ((await pollUntilSyncDone()) === null) { stopped = true; break }
+          if ((await pollUntilSyncDone(stop)) === null) { stopped = true; break }
           started = await triggerSync(m, city || undefined)
         }
+        if (stopped && stop()) { cancelled = true; break }
+        setUpdateStep('') // «жду другого пользователя» больше не актуально — грузится свой месяц
         if (stopped) { problems.push('закупки: чужое обновление идёт дольше обычного — подождите и нажмите снова'); break }
-        if (!started.ok) { problems.push(`закупки ${m}: ${started.message ?? 'не удалось запустить'}`); continue }
-        const final = await pollUntilSyncDone()
-        if (final === null) { problems.push(`закупки ${m}: загрузка идёт дольше обычного — она продолжается на сервере, обновите страницу позже`); stopped = true }
-        else if (final.lastResult !== 'ok') problems.push(`закупки ${m}: ${final.message ?? 'ошибка загрузки'}`)
+        if (!started.ok) { problems.push(`закупки ${monthName(m)}: ${started.message ?? 'не удалось запустить'}`); processed++; continue }
+        const final = await pollUntilSyncDone(stop)
+        if (final === null && stop()) { cancelled = true; problems.push(`загрузка отменена: ${monthName(m)} ещё дозагружается на сервере (до пары минут)`); break }
+        if (final === null) { problems.push(`закупки ${monthName(m)}: загрузка идёт дольше обычного — она продолжается на сервере, обновите страницу позже`); stopped = true }
+        else if (final.lastResult !== 'ok') problems.push(`закупки ${monthName(m)}: ${final.message ?? 'ошибка загрузки'}`)
+        else done++
+        processed++
+        setUpdateProgress({ done: processed, total: months.length, current: monthName(m) })
       }
-      if (stopped) throw new Error('остановлено: загрузка закупок ещё идёт')
+      if (cancelled && !problems.some((p) => p.startsWith('загрузка отменена'))) problems.push('загрузка отменена')
+      if (cancelled) problems.push(`загружено ${done} из ${months.length} мес.`)
+      // месяцы пройдены — отменять больше нечего: полоску с «Отменить» убираем до пересчёта экрана
+      setUpdateProgress(null)
+      if (stopped && !cancelled) throw new Error('остановлено: загрузка закупок ещё идёт')
       setUpdateStep('Пересчитываю…')
       await loadVenues(); await loadPeriods(); await loadData(periodKeyRef.current)
       await loadMatching(periodKeyRef.current)
     } catch (e) {
       problems.push(String((e as Error)?.message || e))
-    } finally { setSyncing(false); setUpdateStep(''); bumpData() }
+    } finally {
+      setSyncing(false); setUpdateStep(''); setUpdateProgress(null); cancelRef.current = false; bumpData()
+      // отменили — сервер ещё дозагружает свой месяц: следим за статусом, чтобы кнопка разблокировалась, когда он закончит
+      if (cancelled) void pollUntilSyncDone()
+    }
+    if (cancelled) return { ok: false, message: problems.join('; ') }
     return problems.length ? { ok: false, message: 'Обновлено не полностью: ' + problems.join('; ') } : { ok: true, message: (city ? `${city}: закупки из iiko обновлены` : 'Закупки из iiko обновлены') }
   }, [loadData, loadMatching, loadPeriods, loadVenues, pollUntilSyncDone, bumpData])
 
@@ -929,7 +963,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     edits, rows, rawBase: parsed.base, editCount,
     period: parsed.period, periodKey, periods, setPeriod, matching, matchingIsStale, matrixPriceLabel, city: parsed.city, category: parsed.category,
     restaurants, suppliers, setAllPeriods, allPeriodsLoaded, allPeriodsMode, products: parsed.products,
-    backendOnline, datasetPartial, status, syncing: syncing || !!status?.syncing, updateAll, updateStep, dataVersion, reloadData, reloadStatus,
+    backendOnline, datasetPartial, status, syncing: syncing || !!status?.syncing, updateAll, updateStep, updateProgress, cancelUpdate, dataVersion, reloadData, reloadStatus,
     venues, enableVenueByName, disableVenueByName, refreshMatrix,
     renameProduct, renameSupplier, setVenue,
     venueLabel,

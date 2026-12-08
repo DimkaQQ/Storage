@@ -291,6 +291,7 @@ interface RawItem {
   m: number  // total sum, тг
   c?: string // их же комментарий к этой строке закупки в iiko-отчёте (если есть)
   d?: DayQty[] // раскладка по дням (сервер кладёт, только если сумма по дням сошлась с итогом), см. buildDataset
+  v?: 1      // свежие овощи/фрукты (категория iiko «Овощи/Зелень/Фрукты/Ягоды») — только для «Динамики цен», см. parseDataset
 }
 /** [ГГГГ-ММ-ДД, количество, сумма ₸] — закупка позиции за один день (несколько накладных в один день — сложены) */
 export type DayQty = [string, number, number]
@@ -397,6 +398,7 @@ export interface BaseRow {
   comment: string | null
   isTotalRow: boolean  // "поставщик" типа `ИП "Коженков" всего` — похоже на строку-итог из исходного отчёта, а не отдельную закупку (см. parseDataset)
   days?: DayQty[]      // закупки по дням (Динамика цен → раскрытие строки); нет у месяцев, загруженных до раскладки по дням
+  produce?: boolean    // свежие овощи/фрукты — есть только при parseDataset(…, { withProduce: true }) («Динамика цен»)
 }
 
 /** Manual corrections to a venue's meta — for when auto-derived data is wrong. */
@@ -1474,7 +1476,8 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
   // общие с Справочниками); кавычки и ё там нормализуются с обеих сторон.
   base = base.filter((b) => {
     const canon = norm(supplierAliasFor(matching, mr(b.restaurant), b.supplier0) ?? b.supplier0)
-    if (EXCLUDED_SUPPLIERS.has(norm(b.supplier0)) || EXCLUDED_SUPPLIERS.has(canon)) {
+    // овощи/фрукты для «Динамики цен» — поставщики свежих овощей (Фруктовый рай и т.п.) здесь и нужны
+    if (!b.produce && (EXCLUDED_SUPPLIERS.has(norm(b.supplier0)) || EXCLUDED_SUPPLIERS.has(canon))) {
       // каноническое имя ищем и по другим точкам: у Олово 2 в матрице нет Асипа, а у Tangirs он есть под своим каноном
       const canonAny = norm(anySupplierAlias(matching, b.supplier0) ?? canon)
       if (!supplierProductAnywhere.has(`${canon}::${norm(b.product0)}`) && !supplierProductAnywhere.has(`${canonAny}::${norm(b.product0)}`)) return false
@@ -1874,7 +1877,7 @@ export function setRestaurantScope(scope: string[] | null): void {
 
 
 /** Parses a raw dataset (bundled seed or fresh from the backend) into app structures. */
-export function parseDataset(data: RawDataset, matching: MatchingTable = EMPTY_MATCHING): Parsed {
+export function parseDataset(data: RawDataset, matching: MatchingTable = EMPTY_MATCHING, opts: { withProduce?: boolean } = {}): Parsed {
   let seq = 0
   const base: BaseRow[] = []
   const scope = RESTAURANT_SCOPE
@@ -1884,6 +1887,8 @@ export function parseDataset(data: RawDataset, matching: MatchingTable = EMPTY_M
   for (const r of restaurantsIn) {
     for (const it of r.items || []) {
       if (it.m <= MIN_TURNOVER || it.q <= 0) continue
+      // свежие овощи/фрукты (8.12.2026): по матрице их не сверяют — видны только в «Динамике цен»
+      if (it.v && !opts.withProduce) continue
       // "Поставщик" с двоеточием в названии ("G63: Бар G63", "Renee: Кухня
       // Рене" и т.п.) — это не закупка у внешней компании, а внутреннее
       // перемещение товара между точками сети, случайно попавшее в тот же
@@ -1902,6 +1907,7 @@ export function parseDataset(data: RawDataset, matching: MatchingTable = EMPTY_M
         restaurant: r.name, brand: r.brand, city: r.city || 'Алматы', entity: r.entity, category: r.category,
         supplier0: it.s, product0: it.p, pack: it.k,
         qty: it.q, sum: it.m, unit: it.m / it.q, comment: it.c ?? null, days: it.d,
+        ...(it.v ? { produce: true } : {}),
         // "ИП Коженков всего" и т.п. — похоже на строку "Итого по
         // поставщику" из исходной таблицы, случайно попавшую в отчёт как
         // обычная позиция закупки (пустая фасовка это подтверждает). Не

@@ -8,6 +8,7 @@ import { useClickOutside } from '../lib/hooks'
 import { StatusBadge, InfoTip } from '../components/ui'
 import HoverName from '../components/HoverName'
 import PeriodPicker, { periodTitle } from '../components/PeriodPicker'
+import UpdateProgress from '../components/UpdateProgress'
 import MultiSelectFilter, { FilterOption } from '../components/MultiSelectFilter'
 import { ISearch, ISort, ISync, IDownload, IArrowUp, IArrowDown, IEdit, IClose, ICheck, IChevron } from '../components/icons'
 
@@ -505,6 +506,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
             return headerSlot ? createPortal(excelBtn, headerSlot) : excelBtn
           })()}
         </div>
+        <UpdateProgress />
         {updMsg && !syncing && (
           <div className={`mt-3 chip ${updMsg.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
             {updMsg.ok ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}{updMsg.message}

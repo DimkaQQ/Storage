@@ -603,19 +603,23 @@ async function iikoServerFacts(settings, period) {
       // Свежие овощи/фрукты/ягоды/зелень — убираем целиком по категории в
       // номенклатуре (см. PRODUCE_CATEGORIES выше), до слияния с
       // ассортиментом, чтобы не попали ни через OLAP, ни через накладные.
+      // овощи/фрукты остаются с отметкой produce (только для «Динамики цен»), расходники — выбрасываются
+      const sortProduce = (list) => !assortment.produceNames?.size ? list : list.flatMap((f) => {
+        if (!assortment.produceNames.has(norm(f.product)) || scopedAllowed(f.product, f.restaurant)) return [f]
+        return assortment.vegNames?.has(norm(f.product)) ? [{ ...f, produce: true }] : []
+      })
       if (assortment.produceNames?.size) {
         const before = facts.length
-        facts = facts.filter((f) => !assortment.produceNames.has(norm(f.product)) || scopedAllowed(f.product, f.restaurant))
+        facts = sortProduce(facts)
         stats.excludedProduce = before - facts.length
       }
       if (assortment.facts.length) {
         facts = facts.filter((f) => !assortment.names.has(norm(f.product)))
-        const assortmentFacts = assortment.produceNames?.size
-          ? assortment.facts.filter((f) => !assortment.produceNames.has(norm(f.product)) || scopedAllowed(f.product, f.restaurant))
-          : assortment.facts
+        const assortmentFacts = sortProduce(assortment.facts)
         facts.push(...assortmentFacts)
         stats.assortmentFacts = assortmentFacts.length
       }
+      stats.produceKept = facts.filter((f) => f.produce).length // после слияния с ассортиментом
     } catch (e) {
       stats.assortmentError = String(e.message || e)
     }
@@ -783,6 +787,9 @@ async function streamExtractBlocks(res, openTag, closeTag, onBlock) {
 // "Балончики" в их же названии товара один раз уже сломала попытку
 // исключить его по тексту на клиенте, отсюда и переход на категорию).
 const EXCLUDED_CATEGORIES = new Set(['Овощи/Зелень/Фрукты/Ягоды', 'Расходные материалы (кухня,бар,кальян)'].map(norm))
+// Свежие овощи/фрукты (решение заказчика 8.12.2026): в «Проверке цен» их по-прежнему нет, но в загрузке они остаются с отметкой
+// `v: 1` (buildDataset) — их показывает только «Динамика цен». Расходники выбрасываются, как раньше.
+const PRODUCE_CATEGORY = norm('Овощи/Зелень/Фрукты/Ягоды')
 
 /**
  * Человеком подтверждённые исключения ИЗ EXCLUDED_CATEGORIES — товары,
@@ -900,12 +907,16 @@ export async function fetchAssortmentIndex(settings) {
     const byId = new Map()
     const byName = new Map()
     const produceNames = new Set()
+    const vegNames = new Set() // из produceNames — именно овощи/фрукты (не расходники)
     await streamExtractBlocks(res, '<productDto>', '</productDto>', (seg) => {
       const rawName = /<name>([^<]*)<\/name>/.exec(seg)?.[1]
       if (!rawName) return
       const name = unescapeXml(rawName)
       const category = unescapeXml(/<productCategory>([^<]*)<\/productCategory>/.exec(seg)?.[1] || '')
-      if (EXCLUDED_CATEGORIES.has(norm(category)) && !CATEGORY_EXCLUSION_OVERRIDES.has(norm(name))) produceNames.add(norm(name))
+      if (EXCLUDED_CATEGORIES.has(norm(category)) && !CATEGORY_EXCLUSION_OVERRIDES.has(norm(name))) {
+        produceNames.add(norm(name))
+        if (norm(category) === PRODUCE_CATEGORY) vegNames.add(norm(name))
+      }
 
       const containers = new Map()
       const containerRe = /<container>([\s\S]*?)<\/container>/g
@@ -926,7 +937,7 @@ export async function fetchAssortmentIndex(settings) {
       arr.push(id)
       byName.set(key, arr)
     })
-    return { byId, byName, produceNames }
+    return { byId, byName, produceNames, vegNames }
   } finally {
     await iikoServerLogout(base, token)
   }
@@ -1045,7 +1056,7 @@ export function extractAssortmentItems(docXml, assortmentIds, { anyStatus = fals
  */
 async function fetchAssortmentFacts(settings, period) {
   const index = await fetchAssortmentIndex(settings)
-  if (!index.byId.size) return { facts: [], names: new Set(), produceNames: index.produceNames }
+  if (!index.byId.size) return { facts: [], names: new Set(), produceNames: index.produceNames, vegNames: index.vegNames }
   const { base, token } = await iikoServerAuth(settings)
   try {
     const [suppliersXml, storesXml] = await Promise.all([
@@ -1092,7 +1103,7 @@ async function fetchAssortmentFacts(settings, period) {
       }
     })
     const facts = [...byKey.values()].map(({ dayMap, undated, ...f }) => (undated || !dayMap.size ? f : { ...f, days: [...dayMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, [q, m]]) => [day, q, m]) }))
-    return { facts, names, produceNames: index.produceNames }
+    return { facts, names, produceNames: index.produceNames, vegNames: index.vegNames }
   } finally {
     await iikoServerLogout(base, token)
   }

@@ -84,6 +84,9 @@ export function buildDataset(facts, venues, periodMeta) {
   }
   // названия складов ровно как их прислал iiko (для Справочников → Точки)
   const storesOf = (list) => [...new Set(list.flatMap((f) => f.stores || []).filter(Boolean))].sort()
+  // точка, купившая за месяц ТОЛЬКО овощи/фрукты (`produce`), в датасет не попадает: иначе она появилась бы в «Точках сети» и фильтрах
+  // без единой строки для «Проверки цен» (овощи видны только в «Динамике цен»)
+  for (const [name, list] of byVenue) if (list.every((f) => f.produce)) byVenue.delete(name)
   const restaurants = [...byVenue.entries()].map(([name, list]) => {
     const meta_ = meta.get(name) || {}
     return {
@@ -100,6 +103,8 @@ export function buildDataset(facts, venues, periodMeta) {
         q: Math.round(f.qty * 1000) / 1000,
         m: Math.round(f.sum * 100) / 100,
         ...(f.comment ? { c: f.comment } : {}),
+        // свежие овощи/фрукты: только для «Динамики цен», остальные экраны их пропускают (parseDataset)
+        ...(f.produce ? { v: 1 } : {}),
         // подневная раскладка (см. daily.js): нужна, чтобы собирать любой отрезок дат из месячных загрузок
         ...(f.days?.length ? { d: f.days.map(([day, q, m]) => [day, Math.round(q * 1000) / 1000, Math.round(m * 100) / 100]) } : {}),
       })),

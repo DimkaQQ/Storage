@@ -34,7 +34,7 @@ export function composeRange(months, from, to) {
         } else if (full) { q = it.q; m = it.m } else if (monthHasDays) { noDayItems++; continue } else { skippedItems++; withoutDays.add(period); continue }
         const key = [it.s, it.p, it.k, it.c || ''].join('\u0001')
         const cur = v.items.get(key)
-        if (cur) { cur.q += q; cur.m += m } else v.items.set(key, { s: it.s, p: it.p, k: it.k, q, m, ...(it.c ? { c: it.c } : {}) })
+        if (cur) { cur.q += q; cur.m += m } else v.items.set(key, { s: it.s, p: it.p, k: it.k, q, m, ...(it.c ? { c: it.c } : {}), ...(it.v ? { v: 1 } : {}) })
       }
     }
   }

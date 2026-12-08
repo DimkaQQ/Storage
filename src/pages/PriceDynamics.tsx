@@ -4,6 +4,7 @@ import { computeRows, parseDataset, EMPTY_MATCHING, money, signedMoney, pct } fr
 import { fetchDataset, fetchMatching } from '../lib/api'
 import { useEdits } from '../lib/edits'
 import { Granularity, PeriodRows, Position, Series, addDays, bucketOf, buildPositions, pickPeriods, periodSpan, productsIn, summarizeSeries, trendOf, FLAT_EPS } from '../lib/dynamics'
+import UpdateProgress from '../components/UpdateProgress'
 import MultiSelectFilter from '../components/MultiSelectFilter'
 import { ChartTip, C, SERIES } from '../components/charts'
 import { Section, EmptyHint, InfoTip } from '../components/ui'
@@ -116,6 +117,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const [openKey, setOpenKey] = useState('') // раскрытая строка таблицы: все поставки по датам (PositionDrill)
   const [q, setQ] = useState('')
   const [supSel, setSupSel] = useState<Set<string>>(new Set())
+  const [prodSel, setProdSel] = useState<Set<string>>(new Set()) // фильтр «Товары» (8.12.2026, как «Поставщики»)
   const [trend, setTrend] = useState<'all' | 'up' | 'down' | 'flat' | 'single' | 'stale'>('all')
   // сортировка — кликом по заголовку колонки, как в «Проверке цен» (5.12.2026: выпадающий «Сортировать» был непонятен); по умолчанию — Δ, сильнее выросшие сверху
   const [sort, setSort] = useState<{ key: 'step' | 'rest' | 'product'; dir: 1 | -1 }>({ key: 'step', dir: -1 })
@@ -155,9 +157,10 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const userRange = (v: { gran: Granularity; from: string; to: string }, byHand = true) => { autoWindow.current = false; if (byHand) setPickedDates(true); setGran(v.gran); setFrom(v.from); setTo(v.to) }
   const loadedSpans = useMemo(() => allPeriods.map((p) => { const s = periodSpan(p); return [s.start, s.end] as [string, string] }), [allPeriods])
 
-  // «Обновить iiko» грузит ровно выбранный период динамики (полугодие — все 6 месяцев), конец — не позже сегодня, не больше 12 месяцев
-  // (последних). Отдельного «Периода загрузки» здесь нет (решение заказчика 2 декабря 2026).
-  const LOAD_MAX = 12
+  // «Обновить iiko» грузит ровно выбранный период динамики (полугодие — все 6 месяцев), конец — не позже сегодня, не больше 60 месяцев
+  // (последних; 8.12.2026 — было 12, из-за этого «с 2023 по 2026» молча грузился только последний год). Отдельного «Периода загрузки»
+  // здесь нет (решение заказчика 2 декабря 2026). Больше 12 месяцев — сначала спрашиваем: каждый месяц iiko отдаёт около минуты.
+  const LOAD_MAX = 60
   const loadKey = useMemo(() => {
     if (!from || !to) return ''
     const t = new Date(), today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`
@@ -171,7 +174,13 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
   const updBusy = useRef(false)
   // после загрузки данные меняются (dataVersion) — кэш периодов сбрасывается и динамика пересчитывается сама
-  const runUpdate = async () => { if (updBusy.current) return; updBusy.current = true; setUpdMsg(null); try { setUpdMsg(loadKey ? await updateAll(null, loadKey, LOAD_MAX) : { ok: false, message: 'Выбранный период ещё не наступил — загружать нечего' }) } finally { updBusy.current = false } }
+  const loadMonths = useMemo(() => { const m = /^(\d{4})-(\d{2})-\d{2}\.\.(\d{4})-(\d{2})-\d{2}$/.exec(loadKey); return m ? (+m[3] * 12 + +m[4]) - (+m[1] * 12 + +m[2]) + 1 : 0 }, [loadKey])
+  const runUpdate = async () => {
+    if (updBusy.current) return
+    if (loadMonths > 12 && !window.confirm(`Загрузить из iiko ${loadMonths} мес. (${periodTitle(loadKey)})?\n\nКаждый месяц iiko отдаёт примерно за минуту — всего около ${loadMonths} мин. Сначала грузятся свежие месяцы; загрузку можно отменить кнопкой «Отменить» под «Обновить iiko», уже загруженное останется.`)) return
+    updBusy.current = true; setUpdMsg(null)
+    try { setUpdMsg(loadKey ? await updateAll(null, loadKey, LOAD_MAX) : { ok: false, message: 'Выбранный период ещё не наступил — загружать нечего' }) } finally { updBusy.current = false }
+  }
 
   const chosen = useMemo(() => (from && to && from <= to ? pickPeriods(allPeriods, from, to) : []), [allPeriods, from, to])
 
@@ -205,7 +214,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   }, [chosen, reload])
 
   // строки сверки по каждому периоду: те же связи, привязки и план-цены, что в «Проверке цен», но для СВОЕГО периода
-  const parsedList = useMemo(() => loaded.map((l) => ({ l, parsed: parseDataset(l.data) })), [loaded])
+  const parsedList = useMemo(() => loaded.map((l) => ({ l, parsed: parseDataset(l.data, undefined, { withProduce: true }) })), [loaded])
   const periodRows: PeriodRows[] = useMemo(() => parsedList.map(({ l, parsed }) => (
     { period: l.period, rows: computeRows(parsed.base, edits, l.matching ?? EMPTY_MATCHING, parsed.restaurants, manual) }
   )), [parsedList, edits, manual])
@@ -231,10 +240,13 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   const supplierOptions = useMemo(() => [...new Set(built.positions.map((p) => p.supplier))].sort((a, b) => a.localeCompare(b, 'ru')).map((x) => ({ key: x, label: x })), [built])
   // выбранные поставщики, которых нет в текущей выборке (сменили точки/даты), не стираем из выбора, но и не фильтруем по ним
   const activeSup = useMemo(() => { const ok = new Set(supplierOptions.map((o) => o.key)); return new Set([...supSel].filter((x) => ok.has(x))) }, [supSel, supplierOptions])
+  // товары — из позиций выбранных поставщиков (выбрали поставщика — в списке только его товары)
+  const productOptions = useMemo(() => [...new Set(built.positions.filter((p) => !activeSup.size || activeSup.has(p.supplier)).map((p) => p.product))].sort((a, b) => a.localeCompare(b, 'ru')).map((x) => ({ key: x, label: x })), [built, activeSup])
+  const activeProd = useMemo(() => { const ok = new Set(productOptions.map((o) => o.key)); return new Set([...prodSel].filter((x) => ok.has(x))) }, [prodSel, productOptions])
   const base = useMemo(() => {
     const n = q.trim().toLowerCase()
-    return built.positions.filter((p) => (!n || `${p.product} ${p.supplier} ${venueLabel(p.restaurant)}`.toLowerCase().includes(n)) && (!activeSup.size || activeSup.has(p.supplier)))
-  }, [built, q, activeSup, venueLabel])
+    return built.positions.filter((p) => (!n || `${p.product} ${p.supplier} ${venueLabel(p.restaurant)}`.toLowerCase().includes(n)) && (!activeSup.size || activeSup.has(p.supplier)) && (!activeProd.size || activeProd.has(p.product)))
+  }, [built, q, activeSup, activeProd, venueLabel])
   const counts = useMemo(() => {
     const c = { up: 0, down: 0, flat: 0, single: 0, stale: 0, upSum: 0, downSum: 0 }
     for (const p of base) { const t = trendOf(p); c[t]++; if (p.impact != null && t === 'up') c.upSum += p.impact; if (p.impact != null && t === 'down') c.downSum += p.impact }
@@ -273,7 +285,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
   }, [built, product, selKey, activeSup, venueLabel])
   const multi = series.length > 1
   const lines = series
-  useEffect(() => { setLimit(100); if (tableBoxRef.current) tableBoxRef.current.scrollTop = 0 }, [trend, sort, q, supSel, scope, gran, loaded])
+  useEffect(() => { setLimit(100); if (tableBoxRef.current) tableBoxRef.current.scrollTop = 0 }, [trend, sort, q, supSel, prodSel, scope, gran, loaded])
   // все периоды сразу (4.12.2026, решение заказчика): не помещаются — таблица прокручивается вбок, «Позиция» прилипает слева
   const shownBuckets = built.buckets
 
@@ -386,6 +398,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
           </div>
           <MultiSelectFilter allLabel="Вся сеть" options={restaurantOptions} selected={scope} onChange={setScope} />
           <MultiSelectFilter allLabel="Поставщики" options={supplierOptions} selected={supSel} onChange={setSupSel} />
+          <MultiSelectFilter allLabel="Товары" options={productOptions} selected={prodSel} onChange={setProdSel} />
           {/* период и детализация — один выбор с календарём нужных единиц (дни, недели, месяцы, кварталы, полугодия, годы) */}
           <DynamicsPeriodPicker gran={gran} from={from} to={to} loaded={loadedSpans} onChange={userRange} />
           {(<>
@@ -402,6 +415,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
           </button>
           {loading && loaded.length > 0 && <span className="text-xs text-fg-500">Обновляю…</span>}
         </div>
+        <UpdateProgress />
         {updMsg && !syncing && (
           <div className={`mt-3 chip ${updMsg.ok ? 'border-good/30 bg-good/10 text-good' : 'border-bad/30 bg-bad/10 text-bad'}`}>
             {updMsg.ok ? <ICheck width={13} height={13} /> : <IClose width={13} height={13} />}{updMsg.message}
@@ -409,7 +423,7 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
         )}
       </div>
 
-      {missing.length > 0 && !loading && !noData && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">В выбранных датах нет загруженных данных за: {missing.join(', ')}. Нажмите «Обновить iiko» в «Проверке цен» за эти месяцы — тогда они появятся в таблице.</div>}
+      {missing.length > 0 && !loading && !noData && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">В выбранных датах нет загруженных данных за: {missing.join(', ')}. Выберите эти месяцы и нажмите «Обновить iiko» выше — тогда они появятся в таблице.</div>}
       {wider.length > 0 && !loading && <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn">Загруженные периоды шире выбранных дат ({wider.join(', ')}): у части позиций нет цены по дням, для них цена считается по периоду целиком. Месяц можно загрузить заново («Проверка цен» → «Обновить iiko»), тогда появятся дни.</div>}
       {error && <div className="rounded-lg border border-bad/30 bg-bad/10 px-4 py-2 text-xs text-bad">{error}</div>}
       {blocking && <EmptyHint>Загружаю периоды…</EmptyHint>}

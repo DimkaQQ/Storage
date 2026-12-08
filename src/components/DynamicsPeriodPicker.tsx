@@ -22,7 +22,7 @@ export const GRAN_TABS: { id: Granularity; label: string; plural: string }[] = [
 /** сколько единиц оставить при переходе на более мелкую детализацию */
 const MAX_UNITS: Record<Granularity, number> = { day: 31, week: 13, month: 12, quarter: 8, halfyear: 6, year: 10 }
 /** самый длинный отрезок, который можно выбрать двумя кликами (иначе сотни колонок) */
-const PICK_MAX: Record<Granularity, number> = { day: 93, week: 53, month: 36, quarter: 24, halfyear: 12, year: 20 }
+const PICK_MAX: Record<Granularity, number> = { day: 93, week: 53, month: 60, quarter: 24, halfyear: 12, year: 20 }
 const pad = (n: number) => String(n).padStart(2, '0')
 const ymd = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`
 const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate() // m — 1..12
@@ -117,20 +117,8 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
     setDraft({ gran, from: limitBack(start, b), to: b })
   }
   // смена детализации: тот же отрезок, но целыми единицами новой; конец — не позже сегодняшнего дня (иначе «нед. 28 дек» в будущем)
-  // и не больше MAX_UNITS единиц (кварталы → дни дали бы 180 колонок): тогда берём последние, заканчивая концом отрезка
-  // крупные единицы (месяцы, кварталы, полугодия, годы) — ОДИН календарь (5.12.2026, решение заказчика: два нужны только для дней и
-  // недель): первый клик — начало, второй — конец
-  const two = gran === 'day' || gran === 'week'
-  const anchor = useRef<string | null>(null)
-  const pickRange = (d: string) => {
-    const [a, b] = unitOf(d, gran)
-    if (anchor.current == null) { anchor.current = a; setDraft({ gran, from: a, to: b }); return }
-    const x = anchor.current < a ? anchor.current : a
-    const y = anchor.current < a ? b : unitOf(anchor.current, gran)[1]
-    anchor.current = null
-    setDraft({ gran, from: limitBack(x, y), to: y })
-  }
-  useEffect(() => { anchor.current = null }, [open, gran])
+  // и не больше MAX_UNITS единиц (кварталы → дни дали бы 180 колонок): тогда берём последние, заканчивая концом отрезка.
+  // Два календаря «С» / «По» — у ВСЕХ детализаций (8.12.2026, решение заказчика: месяцы, кварталы, полугодия — как недели)
   const setGran = (g: Granularity) => {
     const next = from && to ? { gran: g, ...changeGran(from, to, g) } : { gran: g, from, to }
     setDraft(next)
@@ -157,9 +145,9 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
   }
 
   // один календарь: side — какой конец он выбирает; ярко подсвечен «свой» конец, отрезок — бледно
-  const calendar = (side: 'from' | 'to' | 'range', view: View, setView: (v: View) => void) => {
-    const pick = side === 'from' ? pickFrom : side === 'to' ? pickTo : pickRange
-    const ends = side === 'from' ? [from] : side === 'to' ? [to] : [from, to]
+  const calendar = (side: 'from' | 'to', view: View, setView: (v: View) => void) => {
+    const pick = side === 'from' ? pickFrom : pickTo
+    const ends = side === 'from' ? [from] : [to]
     const isEdge = (a: string) => ends.some((m) => !!m && a === unitOf(m, gran)[0])
     const cell = (key: string, label: string, a: string, b: string, cls = '', sub?: string) => {
       const sel = inSel(a), edge = isEdge(a), future = a > today
@@ -220,18 +208,16 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
     const ty = +today.slice(0, 4), first = Math.min(ty - 5, ...loaded.map(([s]) => +s.slice(0, 4)))
     return <div className="grid grid-cols-3 gap-1">{Array.from({ length: ty - first + 1 }, (_, i) => first + i).map((y) => { const [a, b] = unitOf(ymd(y, 1, 1), 'year'); return cell(a, String(y), a, b, 'h-10') })}</div>
   }
-  // плавный переход «два календаря ⇄ один»: окно меняет ширину, правый календарь сворачивается/разворачивается (ширина + прозрачность)
+  // слева «С» (начало), справа «По» (конец) — у каждого свой листаемый месяц/год
   const grid = (
     <div className="flex">
       <div className="min-w-0 flex-1">
-        <div className="mb-1.5 text-xs text-fg-400">{two ? 'С ' : 'Период: '}<span className="font-semibold text-fg-100">{two ? (from ? rangeTitle(from, from, gran) : '—') : rangeTitle(from, to, gran)}</span></div>
-        {calendar(two ? 'from' : 'range', viewL, setViewL)}
+        <div className="mb-1.5 text-xs text-fg-400">С <span className="font-semibold text-fg-100">{from ? rangeTitle(from, from, gran) : '—'}</span></div>
+        {calendar('from', viewL, setViewL)}
       </div>
-      <div aria-hidden={!two} ref={(el) => { if (el) el.inert = !two }} className={`shrink-0 overflow-hidden transition-all duration-300 ease-out ${two ? 'ml-4 w-[290px] border-l border-ink-700/60 pl-4 opacity-100' : 'pointer-events-none ml-0 w-0 border-l-0 pl-0 opacity-0'}`}>
-        <div className="w-[274px]">
-          <div className="mb-1.5 text-xs text-fg-400">По <span className="font-semibold text-fg-100">{to ? rangeTitle(to, to, gran) : '—'}</span></div>
-          {calendar('to', viewR, setViewR)}
-        </div>
+      <div className="ml-4 w-[290px] shrink-0 border-l border-ink-700/60 pl-4">
+        <div className="mb-1.5 text-xs text-fg-400">По <span className="font-semibold text-fg-100">{to ? rangeTitle(to, to, gran) : '—'}</span></div>
+        {calendar('to', viewR, setViewR)}
       </div>
     </div>
   )
@@ -248,7 +234,7 @@ export default function DynamicsPeriodPicker({ gran: gran0, from: from0, to: to0
         <IChevron width={13} height={13} className={`ml-auto shrink-0 text-fg-500 transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
       {open && (
-        <div className={`animate-scale-in absolute right-0 top-full z-40 mt-1.5 max-w-[calc(100vw-2rem)] rounded-2xl transition-[width] duration-300 ease-out ${two ? 'w-[620px]' : 'w-[440px]'} border border-ink-700 bg-ink-850 p-4 shadow-card`}>
+        <div className={`animate-scale-in absolute right-0 top-full z-40 mt-1.5 max-w-[calc(100vw-2rem)] rounded-2xl w-[620px] border border-ink-700 bg-ink-850 p-4 shadow-card`}>
           <div className="mb-1 text-[11px] text-fg-500">Детализация</div>
           <div className="mb-3 grid grid-cols-6 gap-0.5 rounded-lg bg-ink-900 p-1">
             {GRAN_TABS.map((t) => (

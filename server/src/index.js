@@ -151,7 +151,8 @@ async function runSync(orgId, trigger, explicitPeriod, city) {
         const cityOf = (r) => r.city || cityForRestaurant(r.name)
         cityFacts = facts.filter((f) => cityForRestaurant(f.restaurant) === city)
         // в загрузке нет закупок выбранного города — не затираем его прежние данные «успехом»
-        if (!built.restaurants.some((r) => cityOf(r) === city && r.items.length)) throw new Error(`iiko не вернул закупок по городу «${city}» за ${periodMeta.periodLabel} — данные не менялись`)
+        // овощи/фрукты (`v`) не в счёт: по ним «Проверка цен» пустая
+        if (!built.restaurants.some((r) => cityOf(r) === city && r.items.some((it) => !it.v))) throw new Error(`iiko не вернул закупок по городу «${city}» за ${periodMeta.periodLabel} — данные не менялись`)
         const prevDs = getDataset(orgId, periodMeta.period)
         if (prevDs?.restaurants?.length) built.restaurants = [...prevDs.restaurants.filter((r) => cityOf(r) !== city), ...built.restaurants.filter((r) => cityOf(r) === city)]
       }
@@ -168,7 +169,8 @@ async function runSync(orgId, trigger, explicitPeriod, city) {
       ? ' — ' + fetchStatsByPeriod.map((s) =>
           `${s.period}: iikoServer вернул ${s.rawCount} строк, отсеяно без товара/кол-ва ${s.droppedNoData}, по отделу/бренду ${s.droppedDept}, осталось ${s.kept}`
           + (s.assortmentFacts != null ? `, товаров-ассортиментов по накладным: ${s.assortmentFacts}` : '')
-          + (s.excludedProduce ? `, убрано (овощи/фрукты, расходники): ${s.excludedProduce}` : '')
+          + (s.excludedProduce ? `, убрано (расходники): ${s.excludedProduce}` : '')
+          + (s.produceKept ? `, овощи/фрукты (только для «Динамики цен»): ${s.produceKept}` : '')
           + (s.assortmentError ? ` [асс.: ${s.assortmentError}]` : '')
           + (s.daily ? `, по дням: привязано ${s.daily.attached}, без дней ${s.daily.missing}, суммы не сошлись ${s.daily.mismatch}` : '')
           + (s.dailyError ? ` [дни: ${s.dailyError}]` : ''),

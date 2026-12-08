@@ -46,7 +46,7 @@ export function planSupplierLinks(orgId) {
     for (const r of getDataset(orgId, period)?.restaurants ?? []) {
       if (!enabled.has(norm(r.name))) continue // getEnabledRestaurants уже отдаёт все точки, если список не настраивали
       for (const it of r.items ?? []) {
-        if (!it?.s) continue
+        if (!it?.s || it.v) continue // овощи/фрукты — только для «Динамики цен»
         const key = `${restNorm(r.name)}::${norm(it.s)}`
         if (!bought.has(key)) bought.set(key, { restaurant: r.name, raw: it.s })
       }
