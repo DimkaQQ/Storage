@@ -478,7 +478,14 @@ export default function PriceDynamics({ active = true }: { active?: boolean }) {
               </table>
             </div>
 
-            {visible.length === 0 && <EmptyHint>Нет позиций под выбранные фильтры.</EmptyHint>}
+            {/* позиции есть, но их прячет выбранная плитка «Цена выросла/снизилась» — говорим об этом прямо (8.12.2026: «набрал вырезка — не выдаёт») */}
+            {visible.length === 0 && trend !== 'all' && base.length > 0 && (
+              <EmptyHint>
+                По поиску и фильтрам найдено позиций: {base.length}, но выбрана плитка «{trend === 'up' ? 'Цена выросла' : trend === 'down' ? 'Цена снизилась' : 'фильтр'}» — среди них таких нет.{' '}
+                <button type="button" onClick={() => setTrend('all')} className="font-medium text-brand-400 underline-offset-2 hover:underline">Показать все {base.length}</button>
+              </EmptyHint>
+            )}
+            {visible.length === 0 && !(trend !== 'all' && base.length > 0) && <EmptyHint>Нет позиций под выбранные фильтры.</EmptyHint>}
             {visible.length > limit && <div className="mt-3 text-center"><button onClick={() => setLimit((n) => n + 200)} className="btn border border-ink-700 bg-ink-900 text-fg-300 hover:bg-ink-800">Показать ещё (осталось {visible.length - limit})</button></div>}
           </Section>
         </>
