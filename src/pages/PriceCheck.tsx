@@ -666,7 +666,7 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                   </td>
                   <td className="td overflow-hidden whitespace-nowrap text-center text-xs tabnum text-fg-400">
                     {planVal != null ? money(planVal) : '—'}
-                    {vs && <span className="block text-[10px] text-fg-600">среднее из {vs.length}</span>}
+                    {vs && <span className="block text-[10px] text-fg-600">минимум из {vs.length}</span>}
                   </td>
                   <td className="td overflow-hidden whitespace-nowrap text-center text-xs tabnum text-fg-200">{factVal != null ? money(factVal) : <span className="text-fg-600">—</span>}</td>
                   <td className={`td overflow-hidden whitespace-nowrap text-center text-xs tabnum font-semibold ${diffVal != null && diffVal > 0 ? 'text-good' : 'text-fg-300'}`}>

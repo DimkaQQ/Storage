@@ -244,10 +244,10 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                   {/* 9.12.2026: раньше здесь был только поставщик закупки, и цену из матрицы читали как его цену («у Азык нет такой
                                       цены»). Цена из матрицы — это цена поставщика, у которого НАДО было купить, поэтому пишем обоих. */}
                                   <div className="truncate text-[10px] font-normal text-fg-500" title={`Купили у: ${it.supplier}`}>Купили у: {it.supplier}</div>
-                                  <div className="truncate text-[10px] font-normal text-warn" title={`По матрице: ${it.priced.join(', ')}${it.designatedSuppliers.length > it.priced.length ? ` · ещё есть в матрице без цены на эту фасовку: ${it.designatedSuppliers.filter((s) => !it.priced.includes(s)).join(', ')}` : ''}`}>По матрице: {it.priced.join(', ') || '—'}</div>
+                                  <div className="truncate text-[10px] font-normal text-warn" title={`По матрице: ${it.priced.join(', ')}${it.designatedSuppliers.length > it.priced.length ? ` · у остальных по матрице цена выше или не указана: ${it.designatedSuppliers.filter((s) => !it.priced.includes(s)).join(', ')}` : ''}`}>По матрице: {it.priced.join(', ') || '—'}</div>
                                 </td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={fmt(it.qty)}>{fmt(it.qty)}</td>
-                                <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={`${money(it.planUnit)} — цена в матрице у ${it.priced.join(', ')}${it.priced.length > 1 ? ' (средняя)' : ''}`}>{money(it.planUnit)}</td>
+                                <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={`${money(it.planUnit)} — цена в матрице у ${it.priced.join(', ')}${it.priced.length > 1 ? ' (у них одинаковая)' : ''} — самая низкая среди поставщиков по матрице`}>{money(it.planUnit)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-200" title={money(it.unit)}>{money(it.unit)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={money(it.plan)}>{money(it.plan)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-200" title={money(it.fact)}>{money(it.fact)}</td>

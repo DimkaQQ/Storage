@@ -337,7 +337,7 @@ export interface Row {
   status: Status
   designatedSuppliers: string[]  // only set for status === 'wrongSupplier' — who it should have been bought from
   designatedPriced?: string[]  // те из designatedSuppliers, чья цена реально вошла в designatedPlan (у остальных в матрице цены на эту фасовку нет)
-  designatedPlan: number | null  // план-цена (за единицу) назначенного поставщика из designatedSuppliers, когда она известна — средняя, если назначено несколько с разными ценами; только для status === 'wrongSupplier'; r.plan для таких строк всегда null (см. resolveRowPlan), а эта цена нужна отдельно для денежной разницы на Обзоре (см. wrongSupplierFactPlan)
+  designatedPlan: number | null  // план-цена (за единицу) назначенного поставщика из designatedSuppliers, когда она известна — самая низкая среди назначенных и их строк этого товара (с 9.12.2026; раньше средняя); только для status === 'wrongSupplier'; r.plan для таких строк всегда null (см. resolveRowPlan), а эта цена нужна отдельно для денежной разницы на Обзоре (см. wrongSupplierFactPlan)
   note: string | null  // их комментарий к этой закупке в iiko, либо пояснение "нет плановой цены" для unpriced-совпадений
   availableFasovki: FasovkaOption[]  // прайсованные варианты фасовки у этого же поставщика, ни один не совпал с фактом — предложить выбрать вручную (см. packFixKey)
   packFixKey: string | null  // ключ для setPackAlias — есть, только когда availableFasovki непусто
@@ -347,7 +347,7 @@ export interface Row {
   userComment: string | null  // свой комментарий пользователя к этой закупке (Проверка цен) — отдельно от note/b.comment (их же комментарий из iiko)
   rowColor: RowColor | null  // цветовая метка строки, если поставили вручную
   ambiguousOptions: AmbiguousVariant[] | null  // см. AmbiguousVariant — непустой, когда эта строка притянула неоднозначный ключ матрицы и выбор ещё не сделан (edits.ambiguousChoices[rowKey])
-  variants?: { price: number; label: string | null }[] | null  // >1 прайсованных вариантов одной пары (разные бренды/фасовки под одним iiko-названием, см. pairVariantsOf) — plan тут их среднее, сами варианты показываются привязанными строками под этой
+  variants?: { price: number; label: string | null }[] | null  // >1 прайсованных вариантов одной пары (разные бренды/фасовки под одним iiko-названием, см. pairVariantsOf) — plan тут самая низкая из них (до 9.12.2026 — среднее), сами варианты показываются привязанными строками под этой
   matrixOrder: number  // порядок поставщика на вкладке этого ресторана в самой матрице (см. MatchingTable.supplierOrder) — Infinity, если поставщик в матрице для этого ресторана не встретился вовсе (сортировка просто кидает такие в конец)
 }
 
@@ -715,7 +715,7 @@ function buildKnownFlatIndex(matching: MatchingTable): Set<string> {
  * матрице — три разных бренда (Президент, Master Martini, Чудское озеро)
  * под одним iiko-названием; iiko их не различает, поэтому для всех товаров,
  * кроме isPackSensitiveProduct (пюре, ягода в асс), берём ВСЕ варианты разом
- * — план = среднее, подпись = перечень брендов, выбирать ничего не нужно
+ * — план = самая низкая цена (до 9.12.2026 — среднее), подпись = перечень брендов, выбирать ничего не нужно
  * (человек сам разберётся, что именно приехало).
  */
 const pairVariantsCache = new WeakMap<MatchingTable, Map<string, { keys: string[]; variants: { price: number; label: string | null }[] }>>()
@@ -748,9 +748,18 @@ export function pairVariantsOf(matching: MatchingTable, designatedIndex: Designa
   return result
 }
 
-/** Среднее по вариантам и перечень их подписей (без повторов) — см. pairVariantsOf. */
-export function mergeVariants(variants: { price: number; label: string | null }[]): { plan: number; label: string | null } {
-  const plan = variants.reduce((a, v) => a + v.price, 0) / variants.length
+/** Самая низкая цена среди вариантов (решение заказчика 9.12.2026: было среднее) и перечень их подписей (без повторов) — см.
+ *  pairVariantsOf. unit — цена закупки: варианты, чья цена отличается от неё больше чем в INCOMPARABLE_RATIO раз (цена за другую
+ *  единицу), в выбор минимума не идут, если есть хоть один сравнимый. */
+export function minPriceOf(prices: number[], unit?: number | null): number {
+  // цена 0 или меньше в матрице — ошибка ввода, а не «самая низкая»: в минимум не берём (если есть другие)
+  const pos = prices.filter((p) => p > 0)
+  const base = pos.length ? pos : prices
+  const ok = unit != null && unit > 0 ? base.filter((p) => !unitsLookIncomparable(p, unit)) : base
+  return Math.min(...(ok.length ? ok : base))
+}
+export function mergeVariants(variants: { price: number; label: string | null }[], unit?: number | null): { plan: number; label: string | null } {
+  const plan = minPriceOf(variants.map((v) => v.price), unit)
   const labels = [...new Set(variants.map((v) => v.label).filter((l): l is string => !!l))]
   return { plan, label: labels.length ? labels.join(' · ') : null }
 }
@@ -1163,11 +1172,11 @@ function resolveRowPlan(b: BaseRow, edits: Edits, matching: MatchingTable, desig
 
   // Не pack-sensitive товар, у которого в матрице несколько прайсованных
   // вариантов (разные фасовки/бренды под одним iiko-названием) — не
-  // выбираем один, а сразу берём все: план — среднее, подпись — перечень.
+  // выбираем один, а сразу берём все: план — самая низкая цена (9.12.2026, было среднее), подпись — перечень.
   if (!isPackSensitive) {
     const pv = pairVariantsOf(matching, designatedIndex, pairKey)
     if (pv.variants.length > 1) {
-      const m = mergeVariants(pv.variants)
+      const m = mergeVariants(pv.variants, b.unit)
       return { plan: m.plan, status: 'ok', designatedSuppliers: [], productLabel: null, unpricedMatch: false, matchedKey: pv.keys[0], ...NONE, ambiguousOptions: null, variants: pv.variants }
     }
   }
@@ -1530,6 +1539,28 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
     }
     return priceOf(product0)
   }
+  // ВСЕ цены назначенного поставщика s на этот товар — без оглядки на фасовку закупки (решение заказчика 9.12.2026: после удаления
+  // колонок D/E/F фасовки в матрице не будет, а «Сливки 33%» у одного поставщика — несколько брендов; берём самую низкую).
+  // Строки матрицы — те, к которым привязано это название из iiko (плоские и по фасовкам), иначе — строка с тем же названием;
+  // у каждой — все её варианты (pairVariantsOf: без фасовки, по фасовкам, бренды). Поправки CURATED_UNIT_PRICE_FIXES — как раньше.
+  const designatedPricesAll = (restaurant: string, s: string, product0: string, iikoName: string): number[] => {
+    const iiko = norm(iikoName)
+    const e = linkTargetsByIiko.get(`${restaurant}::${s}::${iiko}`)
+    const targets = new Set<string>(e ? [...e.flat, ...[...e.byPack.values()].flat()] : [])
+    if (!targets.size) targets.add(product0)
+    const out: number[] = []
+    const pricesOf = (tname: string) => {
+      const vs = pairVariantsOf(matching, designatedIndex, `${restaurant}::${s}::${tname}`).variants
+      if (!vs.length) return // строки нет в матрице этого периода — и поправка к ней не применяется
+      const fix = fixedPrice(null, s, [tname, iiko])
+      if (fix != null) out.push(fix)
+      else for (const v of vs) out.push(v.price)
+    }
+    for (const tname of targets) pricesOf(tname)
+    // привязанные строки без цены (или их уже нет) — как раньше, пробуем строку с тем же названием
+    if (!out.length && !targets.has(product0)) pricesOf(product0)
+    return out
+  }
   const knownFlatPairs = buildKnownFlatIndex(matching)
   const consumed = new Set<string>()
   // Пары "ресторан::поставщик::товар" (без фасовки), у которых в этом
@@ -1649,21 +1680,25 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
     // Рене прайсовано по 4200 / 8825 / 8700 ₸/кг — похоже на задвоенные
     // позиции). Раньше тут бралась ПЕРВАЯ попавшаяся цена — и в зависимости
     // от случайного порядка перебора "должны были заплатить" получалось то
-    // в районе факта, то вдвое больше него. Теперь берём среднюю по всем
-    // найденным ценам (без повторов одного и того же числа) — не идеально
-    // точно, зато не зависит от порядка перебора и не улетает в разы.
+    // в районе факта, то вдвое больше него. Потом брали среднюю, с 9.12.2026 —
+    // самую низкую (см. ниже).
     let designatedPlanPrice: number | null = null
     const designatedPriced: string[] = []
+    // 9.12.2026 (решение заказчика): не средняя, а САМАЯ НИЗКАЯ цена среди назначенных поставщиков, и не по фасовке закупки, а по
+    // всем их строкам этого товара (designatedPricesAll). Пюре/ягоды «в асс» (isPackSensitive) — по-прежнему по фасовке: там
+    // фасовка — это разный товар. Цены за другую единицу (больше чем в 4 раза от цены закупки) в минимум не идут, если есть другие.
+    const designatedMin = new Map<string, number>() // поставщик → его самая низкая цена
     if (status === 'wrongSupplier' && designatedNorm.length > 0) {
       const restaurant = norm(mr(b.restaurant)), product0 = resolvedProduct, pack = resolvedPack
-      const foundPrices = new Set<number>()
       for (const s of designatedNorm) {
-        const price = designatedPriceOf(restaurant, s, product0, pack, b.product0)
-        if (price != null) { foundPrices.add(price); designatedPriced.push(supplierDisplayByNorm.get(s) ?? s) }
+        const prices = isPackSensitive
+          ? [designatedPriceOf(restaurant, s, product0, pack, b.product0)].filter((x): x is number => x != null)
+          : designatedPricesAll(restaurant, s, product0, b.product0)
+        if (prices.length) designatedMin.set(s, minPriceOf(prices, b.unit))
       }
-      if (foundPrices.size > 0) {
-        const prices = [...foundPrices]
-        designatedPlanPrice = prices.reduce((sum, p) => sum + p, 0) / prices.length
+      if (designatedMin.size > 0) {
+        designatedPlanPrice = minPriceOf([...designatedMin.values()], b.unit)
+        for (const [s, p] of designatedMin) if (p === designatedPlanPrice) designatedPriced.push(supplierDisplayByNorm.get(s) ?? s)
       }
     }
     const parts: string[] = []
@@ -1686,9 +1721,8 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
         // пометкой "цена не указана", а не молча выпадать из списка (иначе
         // при единственном назначенном поставщике без цены подсказка
         // пропадала целиком — именно так было с "Яйцо куриное"/"Акку").
-        const restaurant = norm(mr(b.restaurant)), product0 = resolvedProduct, pack = resolvedPack
         const prices = designatedNorm.map((s) => {
-          const price = designatedPriceOf(restaurant, s, product0, pack, b.product0)
+          const price = designatedMin.get(s) ?? null
           const name = supplierDisplayByNorm.get(s) ?? s
           return price != null ? `${name}: ${money(price)}` : `${name} (цена не указана)`
         })
@@ -1764,7 +1798,7 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
     const supplierDisplay = supplierDisplayByNorm.get(supplierNorm) ?? supplierNorm
     if (isExcludedPair(supplierNorm, product) || isExcludedPair(supplierDisplay, product)) return
     // Несколько вариантов одной пары (см. pairVariantsOf) — одна общая
-    // строка "Не закупали" со средним планом и перечнем брендов, а не по
+    // строка "Не закупали" с самым низким планом и перечнем брендов, а не по
     // строке на каждую фасовку; остальные ключи пары пропускаем.
     let mergedPlan: number | null = null
     let mergedVariants: { price: number; label: string | null }[] | null = null
@@ -2015,7 +2049,7 @@ export function byRestaurant(rows: Row[]) {
  *
  * Строка считается только когда designatedPlan известен (хотя бы у одного
  * назначенного поставщика есть цена в матрице; если их несколько и цены
- * разные — там уже средняя, см. computeRows) — иначе её вообще не с чем
+ * разные — там самая низкая, см. computeRows) — иначе её вообще не с чем
  * сравнивать, и она не попадает ни в факт, ни в план здесь.
  *
  * isTotalRow ("ИП Коженков всего" и т.п., см. parseDataset) исключаем —
