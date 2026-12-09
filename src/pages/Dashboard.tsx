@@ -113,7 +113,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
     const title = [`Заказ не по матрице — ${venueLabel(r.name)}`]
     const totalsRow = ['Итого закупили не по матрице', 'Итого если бы по матрице', 'Разница']
     const totalsVals = [r.fact, r.plan, r.delta]
-    const head = ['Наименование/сырьё', 'Поставщик', 'Фасовка', 'Кол-во', 'План (за ед.)', 'Факт (за ед.)', 'Итого план', 'Итого факт', 'Разница', 'Должны у']
+    const head = ['Наименование/сырьё', 'Купили у', 'Фасовка', 'Кол-во', 'План (за ед.)', 'Факт (за ед.)', 'Итого план', 'Итого факт', 'Разница', 'По матрице (должны у)']
     const lines = r.items.map((it) => [
       it.star != null ? `${it.product} ★${it.star}` : it.product, it.supplier, it.pack, it.qty,
       it.planUnit, it.unit, it.plan, it.fact, it.delta, it.designatedSuppliers.join(', '),
@@ -240,10 +240,13 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                       <span className="ml-1 font-semibold text-brand-300" title={`Та же позиция у этого поставщика, но другая фасовка: ${it.pack || '—'}`}>★{it.star}</span>
                                     )}
                                   </div>
-                                  <div className="truncate text-[10px] font-normal text-fg-500">{it.supplier}</div>
+                                  {/* 9.12.2026: раньше здесь был только поставщик закупки, и цену из матрицы читали как его цену («у Азык нет такой
+                                      цены»). Цена из матрицы — это цена поставщика, у которого НАДО было купить, поэтому пишем обоих. */}
+                                  <div className="truncate text-[10px] font-normal text-fg-500" title={`Купили у: ${it.supplier}`}>Купили у: {it.supplier}</div>
+                                  <div className="truncate text-[10px] font-normal text-warn" title={`По матрице: ${it.designatedSuppliers.join(', ')}`}>По матрице: {it.designatedSuppliers.join(', ') || '—'}</div>
                                 </td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={fmt(it.qty)}>{fmt(it.qty)}</td>
-                                <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={money(it.planUnit)}>{money(it.planUnit)}</td>
+                                <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={`${money(it.planUnit)} — цена в матрице у ${it.designatedSuppliers.join(', ')}${it.designatedSuppliers.length > 1 ? ' (средняя)' : ''}`}>{money(it.planUnit)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-200" title={money(it.unit)}>{money(it.unit)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={money(it.plan)}>{money(it.plan)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-200" title={money(it.fact)}>{money(it.fact)}</td>
