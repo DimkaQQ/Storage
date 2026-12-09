@@ -55,6 +55,18 @@ export default function MultiSelectFilter({
     return list.slice(0, 300)
   }, [options, needle])
 
+  // «Выбрать всё» (решение заказчика 9.12.2026): все пункты списка, а при поиске — все найденные (не только первые 300 на экране);
+  // если они уже все выбраны — та же строка снимает их.
+  const matchAll = useMemo(() => needle
+    ? options.filter((o) => o.label.toLowerCase().includes(needle) || (o.sublabel ?? '').toLowerCase().includes(needle))
+    : options, [options, needle])
+  const allOn = matchAll.length > 0 && matchAll.every((o) => selected.has(o.key))
+  const toggleAll = () => {
+    const next = new Set(selected)
+    for (const o of matchAll) allOn ? next.delete(o.key) : next.add(o.key)
+    onChange(next)
+  }
+
   const grouped = useMemo(() => filteredOptions.some((o) => o.group), [filteredOptions])
   const groups = useMemo(() => {
     const m = new Map<string, FilterOption[]>()
@@ -138,6 +150,15 @@ export default function MultiSelectFilter({
               className="flex w-full items-center gap-1.5 border-b border-ink-700/60 px-3 py-2 text-left text-xs text-brand-300 hover:bg-ink-800"
             >
               <IClose width={12} height={12} /> сбросить ({selected.size})
+            </button>
+          )}
+          {matchAll.length > 1 && (
+            <button onClick={toggleAll} className="flex w-full items-center gap-2 border-b border-ink-700/60 px-3 py-2 text-left hover:bg-ink-800">
+              <span className={`grid h-4 w-4 shrink-0 place-items-center rounded border ${allOn ? 'border-brand-400 bg-brand-500/20' : 'border-ink-600'}`}>
+                {allOn && <ICheck className="text-brand-300" width={11} height={11} />}
+              </span>
+              <span className="flex-1 truncate text-sm font-medium text-fg-100">{needle ? 'Выбрать всё найденное' : 'Выбрать всё'}</span>
+              <span className="text-[11px] text-fg-500">{matchAll.length}</span>
             </button>
           )}
           <div className="max-h-72 overflow-y-auto py-1">
