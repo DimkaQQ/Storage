@@ -18,6 +18,7 @@ interface WrongSupplierItem {
   plan: number      // qty * planUnit — сумма по этой строке
   delta: number     // План − Факт (та же развёрнутая нотация, что и в Проверке цен и в присланном образце) — отрицательное число = переплата, положительное = сэкономили
   designatedSuppliers: string[]
+  priced: string[]  // назначенные, чья цена вошла в «цену из матрицы»
   star: number | null  // отличить одинаковый товар+поставщик, пришедший разной фасовкой (см. perRest ниже) — "Фасоль 400гр банка" и "Фасоль 250гр банка" у одного и того же поставщика выглядели бы как задвоенная строка без этого
 }
 
@@ -42,7 +43,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
           return {
             supplier: x.supplier, product: x.productLabel ?? x.product, pack: x.pack, qty: x.qty,
             unit, planUnit, fact, plan, delta: plan - fact,
-            designatedSuppliers: x.designatedSuppliers, star: null as number | null,
+            designatedSuppliers: x.designatedSuppliers, priced: x.designatedPriced?.length ? x.designatedPriced : x.designatedSuppliers, star: null as number | null,
           }
         })
       // Звёздочки — один и тот же товар у одного и того же поставщика может
@@ -116,7 +117,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
     const head = ['Наименование/сырьё', 'Купили у', 'Фасовка', 'Кол-во', 'План (за ед.)', 'Факт (за ед.)', 'Итого план', 'Итого факт', 'Разница', 'По матрице (должны у)']
     const lines = r.items.map((it) => [
       it.star != null ? `${it.product} ★${it.star}` : it.product, it.supplier, it.pack, it.qty,
-      it.planUnit, it.unit, it.plan, it.fact, it.delta, it.designatedSuppliers.join(', '),
+      it.planUnit, it.unit, it.plan, it.fact, it.delta, it.priced.join(', '),
     ])
     const ws = XLSX.utils.aoa_to_sheet([title, [], totalsRow, totalsVals, [], head, ...lines])
     ws['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }]
@@ -243,10 +244,10 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                   {/* 9.12.2026: раньше здесь был только поставщик закупки, и цену из матрицы читали как его цену («у Азык нет такой
                                       цены»). Цена из матрицы — это цена поставщика, у которого НАДО было купить, поэтому пишем обоих. */}
                                   <div className="truncate text-[10px] font-normal text-fg-500" title={`Купили у: ${it.supplier}`}>Купили у: {it.supplier}</div>
-                                  <div className="truncate text-[10px] font-normal text-warn" title={`По матрице: ${it.designatedSuppliers.join(', ')}`}>По матрице: {it.designatedSuppliers.join(', ') || '—'}</div>
+                                  <div className="truncate text-[10px] font-normal text-warn" title={`По матрице: ${it.priced.join(', ')}${it.designatedSuppliers.length > it.priced.length ? ` · ещё есть в матрице без цены на эту фасовку: ${it.designatedSuppliers.filter((s) => !it.priced.includes(s)).join(', ')}` : ''}`}>По матрице: {it.priced.join(', ') || '—'}</div>
                                 </td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={fmt(it.qty)}>{fmt(it.qty)}</td>
-                                <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={`${money(it.planUnit)} — цена в матрице у ${it.designatedSuppliers.join(', ')}${it.designatedSuppliers.length > 1 ? ' (средняя)' : ''}`}>{money(it.planUnit)}</td>
+                                <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={`${money(it.planUnit)} — цена в матрице у ${it.priced.join(', ')}${it.priced.length > 1 ? ' (средняя)' : ''}`}>{money(it.planUnit)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-200" title={money(it.unit)}>{money(it.unit)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={money(it.plan)}>{money(it.plan)}</td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-200" title={money(it.fact)}>{money(it.fact)}</td>

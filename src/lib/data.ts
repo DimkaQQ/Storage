@@ -336,6 +336,7 @@ export interface Row {
   diffPct: number | null   // (unit - plan)/plan — informational only, no overpay/saving concept
   status: Status
   designatedSuppliers: string[]  // only set for status === 'wrongSupplier' — who it should have been bought from
+  designatedPriced?: string[]  // те из designatedSuppliers, чья цена реально вошла в designatedPlan (у остальных в матрице цены на эту фасовку нет)
   designatedPlan: number | null  // план-цена (за единицу) назначенного поставщика из designatedSuppliers, когда она известна — средняя, если назначено несколько с разными ценами; только для status === 'wrongSupplier'; r.plan для таких строк всегда null (см. resolveRowPlan), а эта цена нужна отдельно для денежной разницы на Обзоре (см. wrongSupplierFactPlan)
   note: string | null  // их комментарий к этой закупке в iiko, либо пояснение "нет плановой цены" для unpriced-совпадений
   availableFasovki: FasovkaOption[]  // прайсованные варианты фасовки у этого же поставщика, ни один не совпал с фактом — предложить выбрать вручную (см. packFixKey)
@@ -1652,12 +1653,13 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
     // найденным ценам (без повторов одного и того же числа) — не идеально
     // точно, зато не зависит от порядка перебора и не улетает в разы.
     let designatedPlanPrice: number | null = null
+    const designatedPriced: string[] = []
     if (status === 'wrongSupplier' && designatedNorm.length > 0) {
       const restaurant = norm(mr(b.restaurant)), product0 = resolvedProduct, pack = resolvedPack
       const foundPrices = new Set<number>()
       for (const s of designatedNorm) {
         const price = designatedPriceOf(restaurant, s, product0, pack, b.product0)
-        if (price != null) foundPrices.add(price)
+        if (price != null) { foundPrices.add(price); designatedPriced.push(supplierDisplayByNorm.get(s) ?? s) }
       }
       if (foundPrices.size > 0) {
         const prices = [...foundPrices]
@@ -1704,7 +1706,7 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
       id: b.id, restaurant: b.restaurant,
       brand: venue?.brand ?? b.brand, city: venue?.city ?? b.city, entity: venue?.entity ?? b.entity, category: venue?.category ?? b.category,
       supplier, supplierLabel, product, productRaw: b.product0, productLabel, isAssortment, isPackSensitive, pack: b.pack, qty: b.qty, days: b.days, unit: b.unit, plan,
-      diffPct, status, designatedSuppliers, designatedPlan: designatedPlanPrice, note, availableFasovki, packFixKey, matchedKey, isTotalRow: b.isTotalRow,
+      diffPct, status, designatedSuppliers, designatedPriced, designatedPlan: designatedPlanPrice, note, availableFasovki, packFixKey, matchedKey, isTotalRow: b.isTotalRow,
       rowKey, userComment: edits.rowComments[rowKey] ?? null, rowColor: edits.rowColors[rowKey] ?? null, ambiguousOptions, variants: variants ?? null, matrixOrder,
     }
   })
