@@ -24,8 +24,10 @@ const dayLabel = (d: Delivery) => {
   }
   return `${WD[new Date(d.start + 'T00:00:00Z').getUTCDay()]}, ${+d.start.slice(8)} ${MON[+d.start.slice(5, 7) - 1]} ${d.start.slice(0, 4)}`
 }
-const qtyNf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 })
-const q3 = (n: number) => qtyNf.format(n)
+// Количество — один знак после запятой (решение заказчика 9.12.2026: «131,218» читали как 131 тысячу); меньше 1 — до 3 знаков, чтобы 0,04 кг не стало «0».
+const qtyNf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
+const qtySmallNf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 })
+const q3 = (n: number) => (Math.abs(n) < 1 ? qtySmallNf : qtyNf).format(n)
 const tone = (x: number | null) => (x == null ? 'text-fg-500' : x > FLAT_EPS ? 'text-bad' : x < -FLAT_EPS ? 'text-good' : 'text-fg-400')
 
 export default function PositionDrill({ p, gran, onChart }: { p: Position; gran: Granularity; onChart: () => void }) {
