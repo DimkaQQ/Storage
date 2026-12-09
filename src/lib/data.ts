@@ -347,7 +347,7 @@ export interface Row {
   userComment: string | null  // свой комментарий пользователя к этой закупке (Проверка цен) — отдельно от note/b.comment (их же комментарий из iiko)
   rowColor: RowColor | null  // цветовая метка строки, если поставили вручную
   ambiguousOptions: AmbiguousVariant[] | null  // см. AmbiguousVariant — непустой, когда эта строка притянула неоднозначный ключ матрицы и выбор ещё не сделан (edits.ambiguousChoices[rowKey])
-  variants?: { price: number; label: string | null }[] | null  // >1 прайсованных вариантов одной пары (разные бренды/фасовки под одним iiko-названием, см. pairVariantsOf) — plan тут самая низкая из них (до 9.12.2026 — среднее), сами варианты показываются привязанными строками под этой
+  variants?: { price: number; label: string | null }[] | null  // >1 прайсованных вариантов одной пары (разные бренды/фасовки под одним iiko-названием, см. pairVariantsOf) — plan тут их среднее, сами варианты показываются привязанными строками под этой
   matrixOrder: number  // порядок поставщика на вкладке этого ресторана в самой матрице (см. MatchingTable.supplierOrder) — Infinity, если поставщик в матрице для этого ресторана не встретился вовсе (сортировка просто кидает такие в конец)
 }
 
@@ -715,7 +715,7 @@ function buildKnownFlatIndex(matching: MatchingTable): Set<string> {
  * матрице — три разных бренда (Президент, Master Martini, Чудское озеро)
  * под одним iiko-названием; iiko их не различает, поэтому для всех товаров,
  * кроме isPackSensitiveProduct (пюре, ягода в асс), берём ВСЕ варианты разом
- * — план = самая низкая цена (до 9.12.2026 — среднее), подпись = перечень брендов, выбирать ничего не нужно
+ * — план = среднее, подпись = перечень брендов, выбирать ничего не нужно
  * (человек сам разберётся, что именно приехало).
  */
 const pairVariantsCache = new WeakMap<MatchingTable, Map<string, { keys: string[]; variants: { price: number; label: string | null }[] }>>()
@@ -748,9 +748,8 @@ export function pairVariantsOf(matching: MatchingTable, designatedIndex: Designa
   return result
 }
 
-/** Самая низкая цена среди вариантов (решение заказчика 9.12.2026: было среднее) и перечень их подписей (без повторов) — см.
- *  pairVariantsOf. unit — цена закупки: варианты, чья цена отличается от неё больше чем в INCOMPARABLE_RATIO раз (цена за другую
- *  единицу), в выбор минимума не идут, если есть хоть один сравнимый. */
+/** Самая низкая цена (план «Заказа не по матрице», 9.12.2026). unit — цена закупки: цены, отличающиеся от неё больше чем в
+ *  INCOMPARABLE_RATIO раз (цена за другую единицу), и цены 0 и меньше в минимум не идут, если есть другие. */
 export function minPriceOf(prices: number[], unit?: number | null): number {
   // цена 0 или меньше в матрице — ошибка ввода, а не «самая низкая»: в минимум не берём (если есть другие)
   const pos = prices.filter((p) => p > 0)
@@ -758,8 +757,10 @@ export function minPriceOf(prices: number[], unit?: number | null): number {
   const ok = unit != null && unit > 0 ? base.filter((p) => !unitsLookIncomparable(p, unit)) : base
   return Math.min(...(ok.length ? ok : base))
 }
-export function mergeVariants(variants: { price: number; label: string | null }[], unit?: number | null): { plan: number; label: string | null } {
-  const plan = minPriceOf(variants.map((v) => v.price), unit)
+// Варианты одной пары в «Проверке цен» — СРЕДНЯЯ (решение заказчика 9.12.2026: там показывать среднюю; самая низкая — только для
+// «Заказа не по матрице» в Анализе потерь, см. designatedPlanPrice в computeRows)
+export function mergeVariants(variants: { price: number; label: string | null }[]): { plan: number; label: string | null } {
+  const plan = variants.reduce((a, v) => a + v.price, 0) / variants.length
   const labels = [...new Set(variants.map((v) => v.label).filter((l): l is string => !!l))]
   return { plan, label: labels.length ? labels.join(' · ') : null }
 }
@@ -1172,11 +1173,11 @@ function resolveRowPlan(b: BaseRow, edits: Edits, matching: MatchingTable, desig
 
   // Не pack-sensitive товар, у которого в матрице несколько прайсованных
   // вариантов (разные фасовки/бренды под одним iiko-названием) — не
-  // выбираем один, а сразу берём все: план — самая низкая цена (9.12.2026, было среднее), подпись — перечень.
+  // выбираем один, а сразу берём все: план — среднее, подпись — перечень.
   if (!isPackSensitive) {
     const pv = pairVariantsOf(matching, designatedIndex, pairKey)
     if (pv.variants.length > 1) {
-      const m = mergeVariants(pv.variants, b.unit)
+      const m = mergeVariants(pv.variants)
       return { plan: m.plan, status: 'ok', designatedSuppliers: [], productLabel: null, unpricedMatch: false, matchedKey: pv.keys[0], ...NONE, ambiguousOptions: null, variants: pv.variants }
     }
   }
@@ -1798,7 +1799,7 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
     const supplierDisplay = supplierDisplayByNorm.get(supplierNorm) ?? supplierNorm
     if (isExcludedPair(supplierNorm, product) || isExcludedPair(supplierDisplay, product)) return
     // Несколько вариантов одной пары (см. pairVariantsOf) — одна общая
-    // строка "Не закупали" с самым низким планом и перечнем брендов, а не по
+    // строка "Не закупали" со средним планом и перечнем брендов, а не по
     // строке на каждую фасовку; остальные ключи пары пропускаем.
     let mergedPlan: number | null = null
     let mergedVariants: { price: number; label: string | null }[] | null = null
