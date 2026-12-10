@@ -39,10 +39,10 @@ export function describeEdit(type, p = {}) {
     case 'setProductLink':
       return p.value == null || !p.value.targetProduct
         ? [E, 'Отвязал товар', keyLabel(p.key)]
-        : [E, 'Привязал товар', `${keyLabel(p.key)} → ${cut(p.value.targetProduct)}`]
+        : [E, 'Привязал товар', `${keyLabel(p.key)} → ${cut(String(p.value.targetProduct).replace(/\n/g, " + "))}`]
     case 'setProductLinks': {
       const items = Array.isArray(p.items) ? p.items : []
-      const sample = items.slice(0, 3).map((it) => `${keyLabel(it?.key)} → ${cut(it?.value?.targetProduct) || 'отвязка'}`).join('; ')
+      const sample = items.slice(0, 3).map((it) => `${keyLabel(it?.key)} → ${cut(String(it?.value?.targetProduct ?? "").replace(/\n/g, " + ")) || "отвязка"}`).join('; ')
       return [E, `Привязал товары (${items.length} шт.)`, sample + (items.length > 3 ? '…' : '')]
     }
     case 'setSupplierLinks': {

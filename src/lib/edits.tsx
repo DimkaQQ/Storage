@@ -162,13 +162,14 @@ export interface CatalogChange {
   refs: { field: keyof CatalogFields | 'pending'; key: string }[]
   targets?: string[]         // для привязок товаров: «ресторан::поставщик::товар матрицы» (норм.) — какие строки Товаров она задевает
 }
-const linkTarget = (l?: ProductLink | null) => (l && l.targetProduct ? `«${l.targetProduct}»` : '')
+const linkTarget = (l?: ProductLink | null) => (l && l.targetProduct ? l.targetProduct.split('\n').filter(Boolean).map((x) => `«${x}»`).join(', ') : '')
 const nrm = (x: string) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase()
 /** Строки Товаров (ресторан::поставщик::товар матрицы), которые задевает изменение привязки с ключом key */
 const linkTargets = (key: string, ...ls: (ProductLink | null | undefined)[]) => {
   const [r, sup] = key.split('::')
   // отвязка (пустая цель) задевает строку с тем же названием, что и само название из iiko
-  return [...new Set(ls.filter((l): l is ProductLink => !!l).map((l) => `${r}::${sup}::${nrm(l.targetProduct || l.rawProduct)}`))]
+  // одно название → несколько строк: targetProduct через перевод строки — задевает каждую из них
+  return [...new Set(ls.filter((l): l is ProductLink => !!l).flatMap((l) => (l.targetProduct ? l.targetProduct.split('\n').filter(Boolean) : [l.rawProduct]).map((x) => `${r}::${sup}::${nrm(x)}`)))]
 }
 function describeCatalogChanges(baseline: CatalogFields, current: CatalogFields): CatalogChange[] {
   const out: CatalogChange[] = []

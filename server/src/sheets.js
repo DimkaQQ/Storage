@@ -27,6 +27,24 @@ const withTimeout = async (url, opts = {}, ms = 20000) => {
 }
 
 export const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase()
+/**
+ * Название строки матрицы (колонка I) как часть ключа v2 (10.12.2026). Клиент пишет в название цену за штуку/упаковку в скобках —
+ * «Сыр Бри … 0,125 кг (2400- шт)» → через месяц «(2565- шт)», «Икра … (шт - 6440)», «… (19400 - банка)». Если ключ брать из названия
+ * целиком, каждая смена цены давала бы новую строку и теряла привязку. Поэтому в ключ не входят ТОЛЬКО скобки-цены: с цифрой, где
+ * из слов есть лишь единицы упаковки (шт, тг, пачка, банка, упак, кор, бут, кг, гр, л…) и хотя бы одна «штучная» (шт/тг/пачка/банка/
+ * упак/кор/бут/ведро), и число от 100. Остаются скобки, которые различают товары: «(16-20)», «(С-0)», «(2650 - дикая)», «(10 шт)»
+ * (подпись — всегда полная).
+ */
+const UNIT_WORDS = new Set(['шт', 'тг', 'т', 'тенге', 'пачка', 'пачки', 'пач', 'банка', 'банки', 'бан', 'упак', 'упаковка', 'уп', 'кор', 'коробка', 'бут', 'бутылка', 'ведро', 'блок', 'кг', 'гр', 'г', 'л', 'мл', 'за', 'по'])
+const PRICE_WORDS = /^(шт|тг|тенге|пачк|пач|банк|бан|упак|уп|кор|бут|ведро|блок)/
+const isPriceBracket = (inner) => {
+  // цена — число от 100 (≥100 ₸); «(10 шт)», «(1кор*96шт)» — количество в упаковке, это разные товары, такие скобки остаются
+  const nums = (inner.match(/\d[\d\s]*/g) ?? []).map((x) => Number(x.replace(/\s/g, '')))
+  if (!nums.length || Math.max(...nums) < 100) return false
+  const words = inner.toLowerCase().replace(/[^a-zа-яё]+/g, ' ').trim().split(' ').filter(Boolean)
+  return words.length > 0 && words.every((w) => UNIT_WORDS.has(w)) && words.some((w) => PRICE_WORDS.test(w))
+}
+export const nameKeyV2 = (s) => norm(String(s || '').replace(/\(([^()]*)\)/g, (m, inner) => (isPriceBracket(inner) ? ' ' : m)))
 export const normPack = (s) => {
   let p = norm(s)
   p = p.replace(/(?<=\d),(?=\d)/g, '.')
@@ -348,7 +366,7 @@ export function parseMatrixSheets(sheets, valueRanges, sheetToRestaurant, confli
       // (ключ supplierCanon туда никогда не попадал). Добавляем самоссылку,
       // если её ещё нет — тот же эффект, не перетирает уже заданную.
       if (!supplierAlias[`${restaurant}::${supplierCanon}`]) supplierAlias[`${restaurant}::${supplierCanon}`] = supplierDisplay
-      const product = norm(nameBasis)
+      const product = keysV2 ? nameKeyV2(nameBasis) : norm(nameBasis)
       const pack = packRaw && !keysV2 ? normPack(packRaw) : ''
       const flatKey = `${restaurant}::${supplierCanon}::${product}`
       const key = pack ? `${flatKey}::${pack}` : flatKey
@@ -403,7 +421,7 @@ export function remapMatchingToV2(m) {
     const [rest, sup, prod] = key.split('::')
     const label = m.productLabels?.[key] ? String(m.productLabels[key]) : ''
     if (!label) noLabel++
-    const nk = `${rest}::${sup}::${label ? norm(label) : prod}`
+    const nk = `${rest}::${sup}::${label ? nameKeyV2(label) : prod}`
     keyMap[key] = nk
     const price = m.planPairsByPack?.[key] ?? m.planPairs?.[key] ?? null
     if (!groups.has(nk)) groups.set(nk, [])

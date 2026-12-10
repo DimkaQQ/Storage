@@ -470,6 +470,83 @@ export interface PackAlias { targetPack: string; supplier: string; product: stri
 const DETACHED = '\u0001отвязано'
 export interface ProductLink { targetProduct: string; supplier: string; rawProduct: string; pack: string; restaurant: string }
 
+/**
+ * Одно название из iiko → НЕСКОЛЬКО строк матрицы (10.12.2026, решение заказчика: после удаления колонок D/E/F строка матрицы —
+ * «поставщик + наименование (I)», а из iiko, например, «Колбаски в асс ШТ» приходит одним названием на курицу, говядину и конину).
+ * Цели хранятся в том же поле targetProduct через перевод строки (схема базы не меняется). В расчёте такая привязка смотрит на
+ * «группу» — служебную строку матрицы со всеми вариантами целей (withGroupTargets): в Проверке цен план — среднее, в Анализе
+ * потерь — самая низкая, как у нескольких брендов под одним названием.
+ */
+export const TARGET_SEP = '\n'
+export const GROUP_MARK = '⊕ '
+/** Цели привязки (названия строк матрицы, как записаны) */
+export const linkTargetList = (target: string): string[] => String(target ?? '').split(TARGET_SEP).map((s) => s.trim()).filter(Boolean)
+/** Сегмент ключа матрицы, на который смотрит привязка: одна цель — её нормализованное название, несколько — служебная группа */
+export function linkTargetName(target: string): string {
+  const list = [...new Set(linkTargetList(target).map((s) => norm(s)))].sort()
+  if (list.length <= 1) return list[0] ?? ''
+  return GROUP_MARK + list.join(' ⊕ ')
+}
+/** Названия строк (нормализованные) внутри служебной группы; null — это не группа */
+export const groupMembersOf = (segment: string): string[] | null =>
+  segment.startsWith(GROUP_MARK) ? segment.slice(GROUP_MARK.length).split(' ⊕ ').filter(Boolean) : null
+
+/**
+ * Служебные строки матрицы для привязок с несколькими целями: ключ «точка::поставщик::⊕ цель1 ⊕ цель2», варианты — все цены целей
+ * (их фасовки и бренды), план — среднее, подпись — перечень. Если ни у одной цели нет цены, но строка есть — «без цены».
+ * members: служебный ключ → настоящие ключи матрицы, чтобы «Не закупали» не показывал купленное через группу.
+ */
+const groupTargetsCache = new WeakMap<MatchingTable, WeakMap<object, { matching: MatchingTable; members: Map<string, string[]> }>>()
+export function withGroupTargets(matching: MatchingTable, links: Record<string, ProductLink>): { matching: MatchingTable; members: Map<string, string[]> } {
+  // кэш по паре (матрица, привязки) — иначе каждый пересчёт создавал бы новую матрицу и сбрасывал кэши индексов (designatedIndex и т.п.)
+  const hit = groupTargetsCache.get(matching)?.get(links)
+  if (hit) return hit
+  const res = buildGroupTargets(matching, links)
+  const m = groupTargetsCache.get(matching) ?? new WeakMap<object, { matching: MatchingTable; members: Map<string, string[]> }>()
+  m.set(links, res); groupTargetsCache.set(matching, m)
+  return res
+}
+function buildGroupTargets(matching: MatchingTable, links: Record<string, ProductLink>): { matching: MatchingTable; members: Map<string, string[]> } {
+  const members = new Map<string, string[]>()
+  const groups = new Map<string, string[]>() // «точка::поставщик::группа» → цели
+  for (const [k, l] of Object.entries(links)) {
+    if (!l.targetProduct || !l.targetProduct.includes(TARGET_SEP)) continue
+    const seg = linkTargetName(l.targetProduct)
+    if (!seg.startsWith(GROUP_MARK)) continue
+    const [rest, sup] = k.split('::')
+    groups.set(`${rest}::${sup}::${seg}`, groupMembersOf(seg) ?? [])
+  }
+  if (!groups.size) return { matching, members }
+  // ключи матрицы по «точка::поставщик::товар»
+  const byTriple = new Map<string, string[]>()
+  const addKey = (key: string) => { const tr = key.split('::').slice(0, 3).join('::'); const a = byTriple.get(tr); a ? a.push(key) : byTriple.set(tr, [key]) }
+  for (const key of Object.keys(matching.planPairs)) addKey(key)
+  for (const key of Object.keys(matching.planPairsByPack)) addKey(key)
+  for (const key of Object.keys(matching.noPriceExact)) addKey(key)
+  const out: MatchingTable = { ...matching, planPairs: { ...matching.planPairs }, productLabels: { ...matching.productLabels }, noPriceExact: { ...matching.noPriceExact }, ambiguous: { ...(matching.ambiguous ?? {}) } }
+  for (const [gk, targets] of groups) {
+    const [rest, sup] = gk.split('::')
+    const keys = targets.flatMap((tg) => byTriple.get(`${rest}::${sup}::${tg}`) ?? [])
+    if (!keys.length) continue
+    const variants: { price: number; label: string | null }[] = []
+    const seen = new Set<string>()
+    for (const key of keys) {
+      const price = matching.planPairsByPack[key] ?? matching.planPairs[key]
+      if (price == null) continue
+      const vs = matching.ambiguous?.[key]?.length ? matching.ambiguous[key] : [{ price, label: matching.productLabels[key] ?? key.split('::')[2] }]
+      for (const v of vs) { const id = `${v.price}::${v.label ?? ''}`; if (!seen.has(id)) { seen.add(id); variants.push({ price: v.price, label: v.label }) } }
+    }
+    members.set(gk, keys)
+    if (variants.length) {
+      out.planPairs[gk] = variants.reduce((a, v) => a + v.price, 0) / variants.length
+      if (variants.length > 1) out.ambiguous![gk] = variants
+      const labels = [...new Set(variants.map((v) => v.label).filter((x): x is string => !!x))]
+      if (labels.length) out.productLabels[gk] = labels.join(' · ')
+    } else out.noPriceExact[gk] = true
+  }
+  return { matching: out, members }
+}
+
 /** Ручная привязка «поставщик из iiko = поставщик из матрицы» для одной точки (вместо колонки D таблицы, которую удалят). */
 export interface SupplierLink { restaurant: string; rawSupplier: string; canon: string }
 
@@ -651,15 +728,17 @@ function buildDesignatedIndex(matching: MatchingTable, links?: Record<string, Pr
   if (links) {
     for (const [key, l] of Object.entries(links)) {
       if (!l.targetProduct) continue // отвязка — никого не назначает
-      const [restaurant, supplier, iikoRaw] = key.split('::')
+      const [restaurant, supplier, iikoRaw, linkPack] = key.split('::')
       if (!restaurant || !supplier || !iikoRaw) continue
       const iiko = norm(iikoRaw)
-      const pairKey = `${restaurant}::${supplier}::${norm(l.targetProduct)}`
+      const pairKey = `${restaurant}::${supplier}::${linkTargetName(l.targetProduct)}`
       const packs = [...(bySupplierProduct.get(pairKey) ?? []), ...(bySupplierProductNoPrice.get(pairKey) ?? [])]
       const flat = matching.planPairs[pairKey] != null || matching.noPriceExact[pairKey] != null
       if (!flat && !packs.length) continue // строки, на которую указывает привязка, в матрице нет
       add(byProduct, `${restaurant}::${iiko}`, supplier)
-      if (flat) add(byProductFlatOnly, `${restaurant}::${iiko}`, supplier)
+      // привязка с фасовкой из iiko (ягоды/пюре «в асс»: «Ягода с/м в асс» + «клюква») назначает поставщика только на эту фасовку
+      if (flat && !linkPack) add(byProductFlatOnly, `${restaurant}::${iiko}`, supplier)
+      if (linkPack) add(byPack, `${restaurant}::${iiko}::${linkPack}`, supplier)
       for (const pk of packs) add(byPack, `${restaurant}::${iiko}::${pk}`, supplier)
     }
   }
@@ -1116,7 +1195,7 @@ function resolveRowPlan(b: BaseRow, edits: Edits, matching: MatchingTable, desig
   const productLink = (productLinkKeyByPack && edits.productLinks[productLinkKeyByPack]) ?? edits.productLinks[productLinkKeyFlat]
   // targetProduct === '' — явная ОТВЯЗКА («эту закупку к матрице не привязывать»): прямое совпадение текста
   // тоже не срабатывает, закупка остаётся «Нет в матрице», пока не привяжут заново
-  const product = productLink ? (productLink.targetProduct ? norm(productLink.targetProduct) : DETACHED) : matching.manual ? DETACHED : norm(b.product0)
+  const product = productLink ? (productLink.targetProduct ? linkTargetName(productLink.targetProduct) : DETACHED) : matching.manual ? DETACHED : norm(b.product0)
 
   // Ручная правка "эта фасовка из iiko на самом деле вот эта фасовка из
   // матрицы" — живых правок больше нет (UI в Справочниках убрали: угадывать
@@ -1156,7 +1235,10 @@ function resolveRowPlan(b: BaseRow, edits: Edits, matching: MatchingTable, desig
   // фасовки этого же iiko-названия — ровно баг, который уже один раз нашли
   // руками (Roti Azik 10шт/5шт получили одну и ту же цену).
   const isAssortment = !knownFlatPairs.has(pairKey)
-  const isPackSensitive = isPackSensitiveProduct(product)
+  // Ягоды/пюре «в асс»: вкус — в фасовке. После перехода на «поставщик + наименование (I)» строка матрицы называется «Ягода клюква…»,
+  // а не «ягода с/м в асс», поэтому смотрим и на название из iiko — иначе клюкву сравнивали бы со всеми ягодами поставщика
+  const iikoName = norm(b.product0)
+  const isPackSensitive = isPackSensitiveProduct(product) || (/(^|[^а-яё])асс([^а-яё]|$)/.test(iikoName) && isPackSensitiveProduct(iikoName))
 
   const NONE: Pick<Resolved, 'candidateNote' | 'availableFasovki' | 'packFixKey' | 'isAssortment' | 'isPackSensitive' | 'resolvedProduct' | 'resolvedPack' | 'ambiguousOptions'> =
     { candidateNote: null, availableFasovki: [], packFixKey: null, isAssortment, isPackSensitive, resolvedProduct: product, resolvedPack: pack, ambiguousOptions: null }
@@ -1204,7 +1286,7 @@ function resolveRowPlan(b: BaseRow, edits: Edits, matching: MatchingTable, desig
   // фантомных недостающих вариантов этой же пары (см. consumedPairs в
   // computeRows), а звёздочка (PriceCheck/Dashboard) сама покажет, что факт
   // приходит под разными фасовками, по r.pack — без участия этой логики.
-  if (!isPackSensitiveProduct(product)) {
+  if (!isPackSensitive) {
     const variants = designatedIndex.bySupplierProduct.get(pairKey)
     if (variants && variants.size > 0) {
       const sortedPacks = [...variants].sort((a, c) => a.localeCompare(c))
@@ -1429,7 +1511,8 @@ export const isExcludedPair = (supplier: string, product: string) => {
 
 /** Builds display rows by applying edits and resolving plan/status. */
 export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingTable = EMPTY_MATCHING, venues: VenueMeta[] = [], manual = false): Row[] {
-  const matching = withSupplierLinks(scopedMatching(matchingIn, linkTargets(edits)), edits, manual)
+  // привязки «одно название → несколько строк» смотрят на служебные строки-группы (withGroupTargets)
+  const { matching, members: groupMembers } = withGroupTargets(withSupplierLinks(scopedMatching(matchingIn, linkTargets(edits)), edits, manual), edits.productLinks)
   const mr = (restaurant: string) => matchRestaurant(edits, restaurant)
   // Поставщики, которых попросили убрать из "Проверки цен" ЦЕЛИКОМ (не
   // просто статусом "Нет в матрице") — иначе они захламляют сортировку по
@@ -1508,8 +1591,8 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
       const [r, sup, iikoRaw, pk] = k.split('::')
       const kk = `${r}::${sup}::${norm(iikoRaw)}`
       const e = linkTargetsByIiko.get(kk) ?? { flat: [], byPack: new Map<string, string[]>() }
-      if (pk) e.byPack.set(pk, [...(e.byPack.get(pk) ?? []), norm(l.targetProduct)])
-      else e.flat.push(norm(l.targetProduct))
+      if (pk) e.byPack.set(pk, [...(e.byPack.get(pk) ?? []), linkTargetName(l.targetProduct)])
+      else e.flat.push(linkTargetName(l.targetProduct))
       linkTargetsByIiko.set(kk, e)
     }
   }
@@ -1636,6 +1719,9 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
       const matchedPairKey = matchedKey.split('::').slice(0, 3).join('::')
       if (!isPackSensitiveProduct(matchedPairKey.split('::')[2])) consumedPairs.add(matchedPairKey)
     }
+    // купили через группу — все её настоящие строки считаются купленными (не «Не закупали»)
+    const viaGroup = matchedKey ? groupMembers.get(matchedKey.split('::').slice(0, 3).join('::')) : undefined
+    if (viaGroup && status === 'ok') for (const mk of viaGroup) { consumed.add(mk); const pk = mk.split('::').slice(0, 3).join('::'); if (!isPackSensitiveProduct(pk.split('::')[2])) consumedPairs.add(pk) }
     // Переименование хранится по товар+поставщик+фасовка (для категорий-
     // ассортиментов типа "Пюре в асс", где у одного iiko-названия за разными
     // фасовками разные реальные товары — правка бьёт ровно в одну фасовку),
@@ -1766,6 +1852,7 @@ export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingT
   const addPlanOnlyRow = (key: string, restaurantNorm: string, product: string, pack: string, plan: number | null) => {
     const venueRow = venueByRestaurant.get(restaurantNorm)
     if (!venueRow || consumed.has(key)) return
+    if (product.startsWith(GROUP_MARK)) return // служебная группа (withGroupTargets) — не строка матрицы
     // Соседняя фасовка той же пары поставщик+товар уже закрыта реальной
     // закупкой (см. consumedPairs выше) — не плодим для неё отдельное
     // "не закупали", раз это не защищённый фасовкой товар.

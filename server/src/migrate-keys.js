@@ -19,7 +19,7 @@ import {
   listMatrixTabSnapshots, getMatrixTabSnapshot, saveMatrixTabSnapshot,
 } from './store.js'
 import * as editsDb from './editsDb.js'
-import { remapMatchingToV2, norm, normPack } from './sheets.js'
+import { remapMatchingToV2, norm, normPack, nameKeyV2 } from './sheets.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', 'data')
@@ -35,14 +35,22 @@ export function newLinkTarget(link, oldIndex) {
   const [rest, sup] = String(link.key).split('::')
   const hits = oldIndex.get(`${rest}::${sup}::${norm(link.targetProduct)}`)
   if (!hits || !hits.length) return { skip: 'в старой матрице такой строки нет (уже на новых названиях или строка удалена)' }
-  const labels = [...new Set(hits.map((h) => h.label).filter(Boolean))]
+  // цели — в виде ключа v2 (nameKeyV2: без цены в скобках), чтобы привязка не терялась при смене цены в названии
+  const labels = [...new Set(hits.map((h) => h.label).filter(Boolean).map(nameKeyV2))]
   if (labels.length === 1) return { target: labels[0] }
   if (!labels.length) return { skip: 'у строки нет названия (I) — оставляем как есть' }
   const byPack = hits.filter((h) => h.pack && h.pack === normPack(link.pack))
-  const packLabels = [...new Set(byPack.map((h) => h.label).filter(Boolean))]
+  const packLabels = [...new Set(byPack.map((h) => h.label).filter(Boolean).map(nameKeyV2))]
   if (packLabels.length === 1) return { target: packLabels[0] }
-  return { ambiguous: labels }
+  // привязка с фасовкой (ягода «клюква»), а строки с такой фасовкой в старой матрице нет — не превращаем её в группу всех вкусов
+  if (link.pack && !packLabels.length) return { skip: 'строки с этой фасовкой нет' }
+  // одно название E → несколько строк I (например «Колбаски в асс ШТ» → курица/говядина/конина): привязка ведёт ко ВСЕМ этим
+  // строкам (цели через перевод строки — см. linkTargetList в src/lib/data.ts), как раньше варианты одной строки
+  return { target: (packLabels.length > 1 ? packLabels : labels).join('\n'), multi: true }
 }
+
+// ягоды/пюре «в асс» — вкус в фасовке (как isPackSensitiveProduct в src/lib/data.ts)
+const packSensitive = (s) => { const p = norm(s); return p.includes('пюре') || (p.includes('ягод') && p.includes('асс')) }
 
 let backupDir = ''
 function migrateOrg(org) {
@@ -90,25 +98,31 @@ function migrateOrg(org) {
   const adds = [] // новые привязки «по фасовке»: в старой матрице фасовка (F) = фасовка из iiko, в v2 её в ключе больше нет
   const haveKeys = new Set(links.map((l) => l.key))
   for (const l of links) {
-    const r = newLinkTarget(l, oldIndex)
-    if (r.target && r.target !== l.targetProduct) { changes.push({ key: l.key, target: r.target }); rep.links.moved++ }
-    else if (r.ambiguous) rep.links.ambiguous.push({ key: l.key, variants: r.ambiguous })
-    else rep.links.kept++
-    // Плоская привязка к названию, у которого в старой матрице несколько строк по фасовкам: добавляем привязку на каждую
-    // фасовку (закупка с этой фасовкой попадает ровно в свою строку, как раньше). Плоскую оставляем как есть.
-    if (l.targetProduct && !l.pack) {
+    let r = newLinkTarget(l, oldIndex)
+    const sensitive = packSensitive(l.targetProduct) || packSensitive(l.rawProduct)
+    // Плоская привязка ягод/пюре к названию, у которого в старой матрице несколько строк по фасовкам: добавляем привязку на каждую
+    // фасовку (закупка с этой фасовкой попадает ровно в свою строку, как раньше). Только ягоды/пюре (решение 10.12.2026: остальные
+    // товары — по названию, несколько брендов под одним названием — привязка ко всем строкам).
+    let addedHere = 0
+    if (l.targetProduct && !l.pack && sensitive) {
       const [rest, sup, iiko] = String(l.key).split('::')
       const hits = oldIndex.get(`${rest}::${sup}::${norm(l.targetProduct)}`) ?? []
       const byPackLabel = new Map()
-      for (const h of hits) if (h.pack && h.label) byPackLabel.set(h.pack, [...(byPackLabel.get(h.pack) ?? []), h.label])
+      for (const h of hits) if (h.pack && h.label) byPackLabel.set(h.pack, [...(byPackLabel.get(h.pack) ?? []), nameKeyV2(h.label)])
       for (const [pk, labels] of byPackLabel) {
         const uniq = [...new Set(labels)]
         const nk = `${rest}::${sup}::${iiko}::${pk}`
-        if (uniq.length !== 1 || haveKeys.has(nk)) continue
+        if (uniq.length !== 1) continue
+        if (haveKeys.has(nk)) { if (links.find((x) => x.key === nk)?.targetProduct || adds.some((a) => a.key === nk)) addedHere++; continue } // уже есть (не отвязка)
+        addedHere++ // вкус закрыт своей новой привязкой по фасовке
         haveKeys.add(nk)
         adds.push({ key: nk, value: { targetProduct: uniq[0], supplier: l.supplier, rawProduct: l.rawProduct, pack: pk, restaurant: l.restaurant } })
       }
     }
+    // плоская привязка ягод/пюре ко всем вкусам сразу не нужна, если для вкусов добавились свои по фасовкам; иначе — привязка ко всем
+    if (r.multi && !l.pack && sensitive && addedHere > 0) { r = { skip: 'ягоды/пюре — по фасовкам' }; rep.links.berryFlat = (rep.links.berryFlat ?? 0) + 1 }
+    if (r.target && r.target !== l.targetProduct) { changes.push({ key: l.key, target: r.target }); rep.links.moved++; if (r.multi) rep.links.ambiguous.push({ key: l.key, variants: r.target.split('\n') }) }
+    else rep.links.kept++
   }
   rep.links.added = adds.length
 
@@ -151,9 +165,9 @@ for (const org of orgs) {
   console.log(`\nОрганизация «${r.org}» (${r.id}): ${r.status}`)
   if (r.matrices) {
     console.log(`  матриц (общая + снимки + рестораны): ${r.matrices}; строк было ${r.keysBefore}, стало ${r.keysAfter}; без названия (I): ${r.noLabel}`)
-    console.log(`  привязок товаров: всего ${r.links.total}, будут перенесены ${r.links.moved}, не трогаем ${r.links.kept}, неоднозначных ${r.links.ambiguous.length}, добавлено по фасовкам ${r.links.added ?? 0}`)
+    console.log(`  привязок товаров: всего ${r.links.total}, будут перенесены ${r.links.moved}, не трогаем ${r.links.kept}, к нескольким строкам ${r.links.ambiguous.length}, добавлено по фасовкам ${r.links.added ?? 0}; плоских привязок ягод/пюре оставлено как есть (вкусы — по фасовкам; закупка с незнакомой фасовкой будет «Нет в матрице»): ${r.links.berryFlat ?? 0}`)
     if (r.collisions.length) console.log(`  СЛИЯНИЕ строк с одинаковым названием (I) у одного поставщика: ${r.collisions.length} (цены останутся вариантами):\n` + r.collisions.slice(0, 20).map((c) => `    ${c.key}  ×${c.rows}  цены: ${c.prices.join(', ')}`).join('\n'))
-    if (r.links.ambiguous.length) console.log('  Неоднозначные привязки (останутся как есть — привяжите вручную в Справочниках):\n' + r.links.ambiguous.slice(0, 20).map((a) => `    ${a.key} → ${a.variants.join(' | ')}`).join('\n'))
+    if (r.links.ambiguous.length) console.log('  Привязки к НЕСКОЛЬКИМ строкам (одно название из iiko → несколько наименований; план — средняя / в потерях самая низкая):\n' + r.links.ambiguous.slice(0, 20).map((a) => `    ${a.key} → ${a.variants.join(' | ')}`).join('\n'))
     if (r.noLabelKeys.length) console.log(`  ВНИМАНИЕ: ${r.noLabelKeys.length} строк матрицы без названия (колонка I) — их ключ пока из E. Впишите название в I в таблице, ДО удаления колонки E, иначе строки пропадут:\n` + r.noLabelKeys.slice(0, 10).map((k) => `    ${k}`).join('\n'))
   }
 }

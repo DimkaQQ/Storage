@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PACK_PICKER } from '../lib/features'
+import { linkTargetList, groupMembersOf, TARGET_SEP } from '../lib/data'
 import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, isPackSensitiveProduct } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth, levelOf, can } from '../lib/auth'
@@ -297,7 +298,8 @@ export default function DataEditor() {
   const linkedRawNameByTarget = useMemo(() => {
     const map = new Map<string, string>()
     for (const link of Object.values(edits.productLinks)) {
-      map.set(`${norm(link.restaurant)}::${norm(link.supplier)}::${norm(link.targetProduct)}::${link.pack}`, link.rawProduct)
+      // одно название из iiko может вести к нескольким строкам (targetProduct через перевод строки, см. linkTargetList)
+      for (const tg of linkTargetList(link.targetProduct)) map.set(`${norm(link.restaurant)}::${norm(link.supplier)}::${norm(tg)}::${link.pack}`, link.rawProduct)
     }
     return map
   }, [edits.productLinks])
@@ -314,10 +316,12 @@ export default function DataEditor() {
   const linksByTargetGroup = useMemo(() => {
     const map = new Map<string, { pack: string; rawProduct: string; key: string }[]>()
     for (const [lk, link] of Object.entries(edits.productLinks)) {
-      const key = `${norm(link.restaurant)}::${norm(link.supplier)}::${norm(link.targetProduct)}`
-      const list = map.get(key) ?? []
-      list.push({ pack: link.pack, rawProduct: link.rawProduct, key: lk })
-      map.set(key, list)
+      for (const tg of linkTargetList(link.targetProduct)) {
+        const key = `${norm(link.restaurant)}::${norm(link.supplier)}::${norm(tg)}`
+        const list = map.get(key) ?? []
+        list.push({ pack: link.pack, rawProduct: link.rawProduct, key: lk })
+        map.set(key, list)
+      }
     }
     return map
   }, [edits.productLinks])
@@ -371,14 +375,19 @@ export default function DataEditor() {
   // resolveRowPlan) — тот же самый ключ, что у строки матрицы здесь.
   const matchedRawNamesByKey = useMemo(() => {
     const map = new Map<string, Set<string>>()
+    const put = (k: string, name: string) => { const set = map.get(k) ?? new Set<string>(); set.add(name); map.set(k, set) }
+    // закупка, привязанная к нескольким строкам, притягивает служебную «группу» — её название показываем у каждой строки группы
+    const rowKeysByTriple = new Map<string, string[]>()
+    for (const row of matrixRows) { const tr = `${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`; const a = rowKeysByTriple.get(tr); a ? a.push(row.key) : rowKeysByTriple.set(tr, [row.key]) }
     for (const r of allKnownRows) {
       if (r.unit == null || !r.matchedKey || !r.productRaw) continue
-      const set = map.get(r.matchedKey) ?? new Set<string>()
-      set.add(r.productRaw)
-      map.set(r.matchedKey, set)
+      const [rest, sup, seg] = r.matchedKey.split('::')
+      const members = groupMembersOf(seg ?? '')
+      if (members) { for (const m of members) for (const k of rowKeysByTriple.get(`${rest}::${sup}::${m}`) ?? []) put(k, r.productRaw) }
+      else put(r.matchedKey, r.productRaw)
     }
     return map
-  }, [allKnownRows])
+  }, [allKnownRows, matrixRows])
 
   // Отвязана ли строка вручную: для её собственного названия (совпадавшего по тексту) стоит отвязка — поле пустое
   const isDetached = (row: MatrixRow) => {
@@ -417,11 +426,18 @@ export default function DataEditor() {
     // реально приходил в этой фасовке — иначе плоская привязка (любая фасовка), как раньше
     const keepPack = PACK_PICKER && !row.pack && explicit?.pack && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
     const linkPack = linkPackOf(row) || keepPack
-    if (PACK_PICKER && next && !row.pack && !conflictOk(`${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}`, row)) return
-    if (explicit) setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(explicit.rawProduct)}::${explicit.pack}`, null)
+    const newKey = next ? `${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}` : ''
+    // прежнее название снимаем ТОЛЬКО с этой строки: если оно привязано и к другим строкам (несколько строк на одно название),
+    // у них привязка остаётся
+    const oldKey = explicit ? `${row.restaurantNorm}::${row.supplierNorm}::${norm(explicit.rawProduct)}::${explicit.pack}` : ''
+    // привязка с фасовкой (ягоды/пюре «в асс»): ключ уже ведёт к ДРУГОЙ строке — спрашиваем ДО любых изменений
+    // перепривязка (не группа) — только у ягод/пюре «в асс», где фасовка = вкус; остальные товары с одним названием группируются
+    const packOwned = !!linkPack && (!!linkPackOf(row) || isPackSensitiveProduct(norm(next)))
+    if (next && packOwned && !conflictOk(newKey, row)) return
+    if (oldKey && oldKey !== newKey) detachRow(oldKey, row)
     // у строки без своей фасовки снимаем и остальные привязки прежнего названия к ней (с другими фасовками). У строк с фасовкой
     // в матрице так нельзя: «ягода с/м в асс» — общее имя всех ягод поставщика, задели бы чужие строки
-    if (PACK_PICKER && explicit && !row.pack) for (const l of rowLinksFor(row, explicit.rawProduct)) setProductLink(l.key, null)
+    if (PACK_PICKER && explicit && !row.pack) for (const l of rowLinksFor(row, explicit.rawProduct)) if (l.key !== oldKey && l.key !== newKey) detachRow(l.key, row)
     // ОТВЯЗКА: программа независима от матрицы — убрали/заменили название, и закупки под СТАРЫМ
     // названием больше к этой строке не цепляются, даже если оно совпадает с матрицей по тексту.
     // Отвязка = привязка с пустым targetProduct (см. DETACHED в data.ts). Нужна только для названий,
@@ -430,11 +446,34 @@ export default function DataEditor() {
     for (const name of oldNames) {
       if (!name || norm(name) === norm(next) || norm(name) !== row.productSegment) continue
       const dp = linkPackOf(row) // отвязка — по правилу строки, не по фасовке, перенесённой с прежней привязки
+      // ключ ещё ведёт к ДРУГИМ строкам (одно название → несколько строк) — не затираем их отвязкой
+      const exist = edits.productLinks[`${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}::${dp}`]
+      if (exist?.targetProduct && linkTargetList(exist.targetProduct).some((tg) => norm(tg) !== row.productSegment)) continue
       setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}::${dp}`, { targetProduct: '', supplier: row.supplier, rawProduct: name, pack: dp, restaurant: row.restaurant })
     }
-    if (next) {
-      setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}`, { targetProduct: row.productSegment, supplier: row.supplier, rawProduct: next, pack: linkPack, restaurant: row.restaurant })
-    }
+    // новое название ДОБАВЛЯЕТ эту строку к привязке: то же название у другой строки этого поставщика не снимается — одно название из
+    // iiko ведёт к нескольким строкам (например, «Колбаски в асс ШТ» → курица, говядина, конина; план — средняя / самая низкая)
+    // привязка с фасовкой (ягоды/пюре «в асс»): ключ уже ведёт к ДРУГОЙ строке — спрашиваем и перепривязываем (не группа вкусов)
+    if (next && packOwned) {
+      // согласились — у ключа остаётся эта строка (не группа вкусов)
+      const ex = edits.productLinks[newKey]
+      attachRow(newKey, row, next, linkPack, !(ex?.targetProduct && linkTargetList(ex.targetProduct).some((tg) => norm(tg) === row.productSegment)))
+    } else if (next) attachRow(newKey, row, next, linkPack)
+  }
+
+  // Убрать строку из целей привязки (остальные цели остаются; не осталось ни одной — привязка снимается)
+  const detachRow = (lk: string, row: MatrixRow) => {
+    const l = edits.productLinks[lk]
+    if (!l) return
+    const rest = linkTargetList(l.targetProduct).filter((tg) => norm(tg) !== row.productSegment)
+    setProductLink(lk, rest.length ? { ...l, targetProduct: rest.join(TARGET_SEP) } : null)
+  }
+  // Добавить строку к целям привязки (only — заменить цели одной этой строкой)
+  const attachRow = (lk: string, row: MatrixRow, rawProduct: string, pack: string, only = false) => {
+    const l = edits.productLinks[lk]
+    const cur = !only && l?.targetProduct ? linkTargetList(l.targetProduct) : []
+    const targets = cur.some((tg) => norm(tg) === row.productSegment) ? cur : [...cur, row.productSegment]
+    setProductLink(lk, { targetProduct: targets.join(TARGET_SEP), supplier: row.supplier, rawProduct, pack, restaurant: row.restaurant })
   }
 
   // Фасовки из iiko, в которых товар под названием name приходил от поставщика этой строки в её точке (normPack → как в iiko)
@@ -446,10 +485,11 @@ export default function DataEditor() {
   // иначе та строка молча осталась бы без привязки
   const conflictOk = (key: string, row: MatrixRow) => {
     const ex = edits.productLinks[key]
-    if (!ex?.targetProduct || norm(ex.targetProduct) === row.productSegment) return true
-    const other = matrixRows.find((r) => r.restaurantNorm === row.restaurantNorm && r.supplierNorm === row.supplierNorm && r.productSegment === norm(ex.targetProduct))
+    const targets = ex?.targetProduct ? linkTargetList(ex.targetProduct) : []
+    if (!targets.length || targets.some((tg) => norm(tg) === row.productSegment)) return true
+    const others = targets.map((tg) => matrixRows.find((r) => r.restaurantNorm === row.restaurantNorm && r.supplierNorm === row.supplierNorm && r.productSegment === norm(tg))?.matrixLabel ?? tg)
     const pk = key.split('::')[3]
-    return window.confirm(`«${ex.rawProduct}»${pk ? ` (фасовка «${pk}»)` : ''} у этого поставщика уже привязано к «${other?.matrixLabel ?? ex.targetProduct}». Перепривязать сюда? Там привязка снимется.`)
+    return window.confirm(`«${ex!.rawProduct}»${pk ? ` (фасовка «${pk}»)` : ''} у этого поставщика уже привязано к «${others.join('», «')}». Перепривязать сюда? Там привязка снимется.`)
   }
 
   // Выбор фасовки из iiko у строки матрицы БЕЗ своей фасовки (колонка F пустая или удалена). '' — «любая фасовка»: привязка
@@ -462,9 +502,13 @@ export default function DataEditor() {
     const next = nextPack ? normPack(nextPack) : ''
     if (own.length === 1 && normPack(own[0].pack) === next) return
     const key = `${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}::${next}`
+    // «любая» — привязка без фасовки: добавляем строку к группе этого названия, как при вводе названия (ничьи привязки не снимаем)
+    if (!next) { for (const l of own) if (l.key !== key) detachRow(l.key, row); attachRow(key, row, name, ''); return }
     if (!conflictOk(key, row)) return
-    for (const l of own) if (l.key !== key) setProductLink(l.key, null)
-    setProductLink(key, { targetProduct: row.productSegment, supplier: row.supplier, rawProduct: name, pack: next, restaurant: row.restaurant })
+    for (const l of own) if (l.key !== key) detachRow(l.key, row)
+    // согласились перепривязать (или ключ свободен / уже ведёт сюда) — у ключа остаётся эта строка (и прежние, если строка уже была среди них)
+    const ex = edits.productLinks[key]
+    attachRow(key, row, name, next, !(ex?.targetProduct && linkTargetList(ex.targetProduct).some((tg) => norm(tg) === row.productSegment)))
   }
 
   // «Перейти на ручной режим»: фиксируем текущие привязки товаров И поставщиков (то, что сейчас сопоставляется
@@ -499,7 +543,9 @@ export default function DataEditor() {
         }
         if (!r.productRaw || (r.status !== 'ok' && r.status !== 'wrongSupplier')) continue
         const supNorm = r.matchedKey ? r.matchedKey.split('::')[1] : norm(canon ?? r.supplier)
-        const target = r.matchedKey ? r.matchedKey.split('::')[2] : norm(r.productRaw)
+        const seg = r.matchedKey ? r.matchedKey.split('::')[2] : norm(r.productRaw)
+        // закупка через группу «одно название → несколько строк» — цели = строки группы
+        const target = groupMembersOf(seg)?.join(TARGET_SEP) ?? seg
         if (!supNorm || !target) continue
         const packKey = r.isPackSensitive && r.pack ? normPack(r.pack) : ''
         const key = `${restKey}::${supNorm}::${norm(r.productRaw)}::${packKey}`
