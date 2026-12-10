@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { PACK_PICKER } from '../lib/features'
 import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, isPackSensitiveProduct } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth, levelOf, can } from '../lib/auth'
@@ -414,13 +415,13 @@ export default function DataEditor() {
     // иначе привязка без фасовки (ловит закупку в любой упаковке) —
     // но у строки без своей фасовки (колонки F нет) фасовку из прежней привязки сохраняем, только если товар под НОВЫМ названием
     // реально приходил в этой фасовке — иначе плоская привязка (любая фасовка), как раньше
-    const keepPack = !row.pack && explicit?.pack && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
+    const keepPack = PACK_PICKER && !row.pack && explicit?.pack && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
     const linkPack = linkPackOf(row) || keepPack
-    if (next && !row.pack && !conflictOk(`${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}`, row)) return
+    if (PACK_PICKER && next && !row.pack && !conflictOk(`${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}`, row)) return
     if (explicit) setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(explicit.rawProduct)}::${explicit.pack}`, null)
     // у строки без своей фасовки снимаем и остальные привязки прежнего названия к ней (с другими фасовками). У строк с фасовкой
     // в матрице так нельзя: «ягода с/м в асс» — общее имя всех ягод поставщика, задели бы чужие строки
-    if (explicit && !row.pack) for (const l of rowLinksFor(row, explicit.rawProduct)) setProductLink(l.key, null)
+    if (PACK_PICKER && explicit && !row.pack) for (const l of rowLinksFor(row, explicit.rawProduct)) setProductLink(l.key, null)
     // ОТВЯЗКА: программа независима от матрицы — убрали/заменили название, и закупки под СТАРЫМ
     // названием больше к этой строке не цепляются, даже если оно совпадает с матрицей по тексту.
     // Отвязка = привязка с пустым targetProduct (см. DETACHED в data.ts). Нужна только для названий,
@@ -888,7 +889,7 @@ export default function DataEditor() {
                   )}
                   <th className="th w-[18%]">Поставщик</th>
                   <th className="th w-[26%]">Название из матрицы <InfoTip text="Их собственное описание товара (столбец I матрицы) — из самой Google-таблицы, здесь не редактируется." /></th>
-                  <th className="th w-[14%]">Фасовка <InfoTip text="Как записана в самой матрице. Если в матрице фасовки нет — выбор из фасовок, с которыми товар приходил из iiko («любая» — подходит любая упаковка)." /></th>
+                  <th className="th w-[14%]">Фасовка <InfoTip text={PACK_PICKER ? "Как записана в самой матрице. Если в матрице фасовки нет — выбор из фасовок, с которыми товар приходил из iiko («любая» — подходит любая упаковка)." : "Как записана в самой матрице."} /></th>
                   <th className="th w-[28%]">Название из iiko <InfoTip text="Что реально подтягивается сюда из закупок — за оба периода, что есть в приложении, не только за просматриваемый сейчас: то же название обычно повторяется месяц к месяцу. Значок «+N» — под этим же товаром матрицы встречаются и другие написания в iiko. Впишите/выберите название сами, чтобы закупки под ним точно сопоставлялись именно с этой строкой." /></th>
                 </tr>
               ) : (
@@ -982,7 +983,7 @@ export default function DataEditor() {
                         <td className="td relative overflow-hidden text-xs text-fg-400">{editorRestaurant && changedBar(pChanges.length > 0)}<HoverName text={row.supplier} lines={2} /></td>
                         <td className="td overflow-hidden"><HoverName text={row.matrixLabel} lines={2} className="font-medium text-fg-100" /></td>
                         <td className="td overflow-hidden text-xs text-fg-400">
-                          {row.pack || !primary ? <HoverName text={row.pack || '—'} /> : (() => {
+                          {!PACK_PICKER || row.pack || !primary ? <HoverName text={row.pack || '—'} /> : (() => {
                             // своей фасовки у строки нет (колонка F пустая/удалена) — выбор из фасовок, с которыми товар приходил из iiko
                             const own = rowLinksFor(row, primary)
                             // несколько привязок этого названия к строке (с фасовкой и без) — показываем фасовку, если она одна
