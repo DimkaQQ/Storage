@@ -192,7 +192,7 @@ function describeCatalogChanges(baseline: CatalogFields, current: CatalogFields)
     out.push({ id: 'pl:bulk', group: 'Товары', title: `Привязки товаров: ${linkKeys.length}`, before: '', after: 'изменены разом', refs: linkKeys.map((key) => ({ field: 'productLinks' as const, key })) })
   } else for (const k of linkKeys) {
     const was = baseline.productLinks[k], next = current.productLinks[k], l = next ?? was
-    out.push({ id: `pl:${k}`, group: 'Товары', title: l ? `${l.restaurant} · ${l.rawProduct}` : 'Товар', before: linkTarget(was) || (was ? 'отвязан' : 'без привязки'), after: linkTarget(next) || (next ? 'отвязан' : 'без привязки'), refs: [{ field: 'productLinks', key: k }], targets: linkTargets(k, was, next) })
+    out.push({ id: `pl:${k}`, group: 'Товары', title: l ? `${l.restaurant} · ${l.rawProduct}${l.pack ? ` · фасовка «${l.pack}»` : ''}` : 'Товар', before: linkTarget(was) || (was ? 'отвязан' : 'без привязки'), after: linkTarget(next) || (next ? 'отвязан' : 'без привязки'), refs: [{ field: 'productLinks', key: k }], targets: linkTargets(k, was, next) })
   }
   // Одно действие в «Компаниях» (выбрали компанию у поставщика) пишет привязку в КАЖДУЮ точку, где поставщик есть в матрице, и
   // снимает прежнюю — это десятки ключей. Человеку это одно изменение: группируем по поставщику матрицы.
@@ -419,7 +419,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   const pendingChanges = useMemo((): CatalogChange[] => [...pendingProductLinks.entries()].map(([key, v]) => {
     const was = edits.productLinks[key]
     const l = v ?? was
-    return { id: `pp:${key}`, group: 'Товары', title: l ? `${l.restaurant} · ${l.rawProduct}` : 'Товар', before: linkTarget(was) || (was ? 'отвязан' : 'без привязки'), after: linkTarget(v) || (v ? 'отвязан' : 'без привязки'), refs: [{ field: 'pending', key }], targets: linkTargets(key, was, v) }
+    return { id: `pp:${key}`, group: 'Товары', title: l ? `${l.restaurant} · ${l.rawProduct}${l.pack ? ` · фасовка «${l.pack}»` : ''}` : 'Товар', before: linkTarget(was) || (was ? 'отвязан' : 'без привязки'), after: linkTarget(v) || (v ? 'отвязан' : 'без привязки'), refs: [{ field: 'pending', key }], targets: linkTargets(key, was, v) }
   }), [pendingProductLinks, edits.productLinks])
   const catalogChanges = useMemo(() =>
     [...describeCatalogChanges(catalogBaseline, pickCatalog(edits)), ...pendingChanges],

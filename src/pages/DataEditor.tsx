@@ -265,6 +265,25 @@ export default function DataEditor() {
     return [...seen].sort((a, b) => a.localeCompare(b)).map((label) => ({ label }))
   }, [allKnownRows])
 
+  // Фасовки, с которыми товар реально приходил из iiko: «точка::поставщик матрицы::название из iiko» → фасовки как в iiko.
+  // Для выбора фасовки у строки матрицы (10.12.2026): после удаления колонки F у строки своей фасовки нет, а ягоды/пюре «в асс»
+  // различаются только фасовкой из iiko — её выбирают из этого списка, руками ничего не вписывают.
+  const purchasePacks = useMemo(() => {
+    const map = new Map<string, Map<string, string>>() // ключ → normPack → как написано в iiko
+    for (const r of allKnownRows) {
+      if (r.unit == null || !r.productRaw || !r.pack) continue
+      const rest = norm(matchRestaurant(edits, r.restaurant))
+      const canon = r.matchedKey ? r.matchedKey.split('::')[1] : supplierAliasFor(matching, matchRestaurant(edits, r.restaurant), r.supplier)
+      if (!canon) continue // поставщик не определён (компания не привязана) — к строкам матрицы эта закупка не относится
+      const sup = norm(canon)
+      const k = `${rest}::${sup}::${norm(r.productRaw)}`
+      const m = map.get(k) ?? new Map<string, string>()
+      if (!m.has(normPack(r.pack))) m.set(normPack(r.pack), r.pack)
+      map.set(k, m)
+    }
+    return map
+  }, [allKnownRows, edits.venueOverrides, matching])
+
   // Уже НАЗНАЧЕННОЕ вручную название (для очистки старой привязки при
   // замене — см. commitMatrixIikoName) — обратный индекс по edits.
   // productLinks, считаем один раз, а не пересканированием на каждую
@@ -292,11 +311,11 @@ export default function DataEditor() {
   // привязку, заведённую через «Нет в матрице», тут было невозможно ни
   // увидеть, ни снять — точный ключ по row.pack просто не находил её.
   const linksByTargetGroup = useMemo(() => {
-    const map = new Map<string, { pack: string; rawProduct: string }[]>()
-    for (const link of Object.values(edits.productLinks)) {
+    const map = new Map<string, { pack: string; rawProduct: string; key: string }[]>()
+    for (const [lk, link] of Object.entries(edits.productLinks)) {
       const key = `${norm(link.restaurant)}::${norm(link.supplier)}::${norm(link.targetProduct)}`
       const list = map.get(key) ?? []
-      list.push({ pack: link.pack, rawProduct: link.rawProduct })
+      list.push({ pack: link.pack, rawProduct: link.rawProduct, key: lk })
       map.set(key, list)
     }
     return map
@@ -391,13 +410,17 @@ export default function DataEditor() {
     // фасовкой (через «Нет в матрице») — и возвращает ИМЕННО тот ключ,
     // под которым она реально лежит, чтобы снять её точно, а не мимо.
     const explicit = resolveExplicitLink(row)
+    // Фасовка в ключе привязки: фасовка строки матрицы, если у названия в матрице их несколько (ассортимент, linkPackOf);
+    // иначе привязка без фасовки (ловит закупку в любой упаковке) —
+    // но у строки без своей фасовки (колонки F нет) фасовку из прежней привязки сохраняем, только если товар под НОВЫМ названием
+    // реально приходил в этой фасовке — иначе плоская привязка (любая фасовка), как раньше
+    const keepPack = !row.pack && explicit?.pack && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
+    const linkPack = linkPackOf(row) || keepPack
+    if (next && !row.pack && !conflictOk(`${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}`, row)) return
     if (explicit) setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(explicit.rawProduct)}::${explicit.pack}`, null)
-    // Фасовка строки матрицы в ключе привязки нужна, только если у этого
-    // названия в матрице их вообще несколько (ассортимент) — а если она
-    // одна, привязка без фасовки (плоский ключ) сработает для любой закупки
-    // этого названия, независимо от того, как именно iiko у себя записал
-    // фасовку (см. комментарий у packCountByTarget).
-    const linkPack = linkPackOf(row)
+    // у строки без своей фасовки снимаем и остальные привязки прежнего названия к ней (с другими фасовками). У строк с фасовкой
+    // в матрице так нельзя: «ягода с/м в асс» — общее имя всех ягод поставщика, задели бы чужие строки
+    if (explicit && !row.pack) for (const l of rowLinksFor(row, explicit.rawProduct)) setProductLink(l.key, null)
     // ОТВЯЗКА: программа независима от матрицы — убрали/заменили название, и закупки под СТАРЫМ
     // названием больше к этой строке не цепляются, даже если оно совпадает с матрицей по тексту.
     // Отвязка = привязка с пустым targetProduct (см. DETACHED в data.ts). Нужна только для названий,
@@ -405,11 +428,42 @@ export default function DataEditor() {
     const oldNames = new Set<string>([...(matchedRawNamesByKey.get(row.key) ?? []), ...(explicit ? [explicit.rawProduct] : []), displayedName])
     for (const name of oldNames) {
       if (!name || norm(name) === norm(next) || norm(name) !== row.productSegment) continue
-      setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}::${linkPack}`, { targetProduct: '', supplier: row.supplier, rawProduct: name, pack: linkPack, restaurant: row.restaurant })
+      const dp = linkPackOf(row) // отвязка — по правилу строки, не по фасовке, перенесённой с прежней привязки
+      setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}::${dp}`, { targetProduct: '', supplier: row.supplier, rawProduct: name, pack: dp, restaurant: row.restaurant })
     }
     if (next) {
       setProductLink(`${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}`, { targetProduct: row.productSegment, supplier: row.supplier, rawProduct: next, pack: linkPack, restaurant: row.restaurant })
     }
+  }
+
+  // Фасовки из iiko, в которых товар под названием name приходил от поставщика этой строки в её точке (normPack → как в iiko)
+  const packsOf = (row: MatrixRow, name: string) => purchasePacks.get(`${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}`) ?? new Map<string, string>()
+  // Привязки, которые ведут название name к ЭТОЙ строке матрицы (с фасовкой и без)
+  const rowLinksFor = (row: MatrixRow, name: string) =>
+    (linksByTargetGroup.get(`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`) ?? []).filter((l) => norm(l.rawProduct) === norm(name))
+  // Ключ уже ведёт к ДРУГОЙ строке матрицы (например, «Ягода с/м в асс» + «клюква» уже у клюквы, а выбирают у малины) — спрашиваем,
+  // иначе та строка молча осталась бы без привязки
+  const conflictOk = (key: string, row: MatrixRow) => {
+    const ex = edits.productLinks[key]
+    if (!ex?.targetProduct || norm(ex.targetProduct) === row.productSegment) return true
+    const other = matrixRows.find((r) => r.restaurantNorm === row.restaurantNorm && r.supplierNorm === row.supplierNorm && r.productSegment === norm(ex.targetProduct))
+    const pk = key.split('::')[3]
+    return window.confirm(`«${ex.rawProduct}»${pk ? ` (фасовка «${pk}»)` : ''} у этого поставщика уже привязано к «${other?.matrixLabel ?? ex.targetProduct}». Перепривязать сюда? Там привязка снимется.`)
+  }
+
+  // Выбор фасовки из iiko у строки матрицы БЕЗ своей фасовки (колонка F пустая или удалена). '' — «любая фасовка»: привязка
+  // без фасовки, ловит закупку под этим названием в любой упаковке. Конкретная — только закупки в этой фасовке (ягоды/пюре
+  // «в асс», где по фасовке понятен вкус). Все привязки этого названия к строке заменяются одной — на новый ключ.
+  const commitRowPack = (row: MatrixRow, iikoName: string, nextPack: string) => {
+    const name = iikoName.trim()
+    if (!name || row.pack) return
+    const own = rowLinksFor(row, name)
+    const next = nextPack ? normPack(nextPack) : ''
+    if (own.length === 1 && normPack(own[0].pack) === next) return
+    const key = `${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}::${next}`
+    if (!conflictOk(key, row)) return
+    for (const l of own) if (l.key !== key) setProductLink(l.key, null)
+    setProductLink(key, { targetProduct: row.productSegment, supplier: row.supplier, rawProduct: name, pack: next, restaurant: row.restaurant })
   }
 
   // «Перейти на ручной режим»: фиксируем текущие привязки товаров И поставщиков (то, что сейчас сопоставляется
@@ -834,7 +888,7 @@ export default function DataEditor() {
                   )}
                   <th className="th w-[18%]">Поставщик</th>
                   <th className="th w-[26%]">Название из матрицы <InfoTip text="Их собственное описание товара (столбец I матрицы) — из самой Google-таблицы, здесь не редактируется." /></th>
-                  <th className="th w-[14%]">Фасовка <InfoTip text="Как записана в самой матрице." /></th>
+                  <th className="th w-[14%]">Фасовка <InfoTip text="Как записана в самой матрице. Если в матрице фасовки нет — выбор из фасовок, с которыми товар приходил из iiko («любая» — подходит любая упаковка)." /></th>
                   <th className="th w-[28%]">Название из iiko <InfoTip text="Что реально подтягивается сюда из закупок — за оба периода, что есть в приложении, не только за просматриваемый сейчас: то же название обычно повторяется месяц к месяцу. Значок «+N» — под этим же товаром матрицы встречаются и другие написания в iiko. Впишите/выберите название сами, чтобы закупки под ним точно сопоставлялись именно с этой строкой." /></th>
                 </tr>
               ) : (
@@ -927,7 +981,30 @@ export default function DataEditor() {
                         )}
                         <td className="td relative overflow-hidden text-xs text-fg-400">{editorRestaurant && changedBar(pChanges.length > 0)}<HoverName text={row.supplier} lines={2} /></td>
                         <td className="td overflow-hidden"><HoverName text={row.matrixLabel} lines={2} className="font-medium text-fg-100" /></td>
-                        <td className="td overflow-hidden text-xs text-fg-400"><HoverName text={row.pack || '—'} /></td>
+                        <td className="td overflow-hidden text-xs text-fg-400">
+                          {row.pack || !primary ? <HoverName text={row.pack || '—'} /> : (() => {
+                            // своей фасовки у строки нет (колонка F пустая/удалена) — выбор из фасовок, с которыми товар приходил из iiko
+                            const own = rowLinksFor(row, primary)
+                            // несколько привязок этого названия к строке (с фасовкой и без) — показываем фасовку, если она одна
+                            // есть привязка без фасовки — закупка ловится в любой упаковке, значит показываем «любая»
+                            const packs = [...new Set(own.map((l) => normPack(l.pack)).filter(Boolean))]
+                            const cur = own.some((l) => !l.pack) || packs.length !== 1 ? '' : packs[0]
+                            const opts = new Map(packsOf(row, primary))
+                            if (cur && !opts.has(cur)) opts.set(cur, cur)
+                            if (!opts.size) return <span className="text-fg-600">любая</span>
+                            return (
+                              <select
+                                value={cur}
+                                onChange={(e) => commitRowPack(row, primary, e.target.value)}
+                                title="Фасовка, с которой товар приходит из iiko. «Любая» — подходит закупка в любой упаковке; конкретная — нужна для ягод и пюре «в асс», где по фасовке понятен вкус."
+                                className="h-8 w-full min-w-0 truncate rounded-md border border-ink-600 bg-ink-900/60 px-1.5 text-xs text-fg-100 focus:border-brand-500 focus:outline-none"
+                              >
+                                <option value="">любая</option>
+                                {[...opts.entries()].sort((a, b) => a[1].localeCompare(b[1], 'ru')).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                              </select>
+                            )
+                          })()}
+                        </td>
                         <td className="td">
                           <div className="flex items-center gap-1.5">
                             <ProductLabelSuggest
