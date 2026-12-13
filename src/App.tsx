@@ -69,10 +69,12 @@ export default function App() {
   })
   // Город — только в Проверке цен: сужает и список точек, и таблицу (город точки — Справочники → Точки)
   const [cityPricecheck, setCityPricecheck] = useState<string | null>(null)
-  const { rows: allRows, period, periodKey, periods, setPeriod, restaurants, matchingIsStale, matrixPriceLabel, saveError, datasetPartial, setAllPeriods, catalogChanges, allPeriodsMode } = useEdits()
+  const { rows: allRows, period, periodKey, periods, setPeriod, matrixPick, restaurants, matchingIsStale, matrixPriceLabel, saveError, datasetPartial, setAllPeriods, catalogChanges, allPeriodsMode } = useEdits()
   // Справочники — база названий и привязок: месяц там ни при чём. Пока открыта эта страница, весь набор данных — закупки ВСЕХ загруженных
   // месяцев и обоих городов; уходим со страницы — возвращается открытый месяц. (Страницы остаются смонтированными, поэтому следим за page.)
   useEffect(() => { setAllPeriods(page === 'data') }, [page, setAllPeriods])
+  // матрица, выбранная вручную в календаре Проверки цен, действует только там: ушли на другую страницу — снова по правилу
+  useEffect(() => { if (page !== 'pricecheck' && matrixPick) setPeriod(periodKey, null) }, [page]) // eslint-disable-line react-hooks/exhaustive-deps
   const level = levelOf(user)
   // у месяца без загруженных закупок своей подписи нет — берём название выбранного периода («Декабрь 2026»)
   const periodShown = period || periodTitle(periodKey)
@@ -221,7 +223,8 @@ export default function App() {
                 {/* Проверка цен: в шапке — месяц проверки («Матрица: <месяц>», только месяцы — его закупки и его матрица);
                     даты загрузки из iiko выбираются отдельно, у «Обновить iiko» */}
                 {page === 'pricecheck' && (
-                  <PeriodPicker periods={periods} value={periodKey} onChange={setPeriod} only="month" fixedLabel="Загрузки (матрицы)"
+                  <PeriodPicker periods={periods} value={periodKey} onChange={(p) => setPeriod(p)} only="month" fixedLabel="Загрузки (матрицы)"
+                    matrixPick={matrixPick} onPickMatrix={(m, mx) => setPeriod(m, mx)}
                     title={`Выбор месяца проверки (сейчас: ${period}): закупки и матрица этого месяца. Плановые цены: ${matrixPriceLabel ?? 'матрица не загружена'}`} />
                 )}
                 {showFilters && categories.length > 1 && (

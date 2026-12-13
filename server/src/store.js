@@ -465,13 +465,16 @@ export function unionAllMatrices(orgId) {
   return out
 }
 
-export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = true } = {}) {
+// forceCity — период сохранения ГОРОДА, выбранный вручную для этого периода (календарь Проверки цен): берётся он, а не снимок по
+// правилу «первый день»; рестораны со своими сохранениями — как обычно. Нет такого снимка — правило как без него.
+export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = true, forceCity = null } = {}) {
   const snaps = listMatrixSnapshots(orgId)
   const base = getMatrix(orgId)
   let matching = null, snapshotPeriod = null
   // Снимок берётся, только если он ЗА этот период (покрывает его первый день). Незафиксированный период живёт по общей матрице
   // (последнее «Обновить»: свежие цены и названия). «Последний снимок раньше» — только когда общей матрицы ещё нет.
-  const cityPick = period && snaps.length ? pickSnapshot(snaps.map((p) => ({ p })), period, { earlier: !base }) : null
+  const forced = period && forceCity && snaps.includes(forceCity) ? forceCity : null
+  const cityPick = forced ? { p: forced } : period && snaps.length ? pickSnapshot(snaps.map((p) => ({ p })), period, { earlier: !base }) : null
   if (cityPick) { matching = getMatrixSnapshot(orgId, cityPick.p); snapshotPeriod = cityPick.p }
   else {
     if (base) matching = base
@@ -496,15 +499,17 @@ export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = 
     const live = [...new Set([...namesOf(base, (t) => !keep.has(t)), ...namesOf(matching, (t) => !keep.has(t))])].filter((n) => !kept.has(sheetNorm(n)))
     if (live.length) matching = { ...matching, ...mergeMatching(matching, sliceMatching(base, live), live) }
   }
-  const fixedHere = cityPick && covers(cityPick.p) ? fixedRestaurantsOf(matching) : new Set()
+  const coversCity = (p) => !!forced || covers(p) // выбранный вручную снимок города действует на весь период
+  const fixedHere = cityPick && coversCity(cityPick.p) ? fixedRestaurantsOf(matching) : new Set()
   const tabSnapshots = {}
   if (period && withTabs) {
     const byTab = new Map()
     for (const t of listMatrixTabSnapshots(orgId)) { if (!byTab.has(t.tab)) byTab.set(t.tab, []); byTab.get(t.tab).push(t.period) }
     for (const [tab, periods] of byTab) {
-      const cands = [...periods.map((p) => ({ p, tab: true })), ...(cityPick ? [{ p: cityPick.p }] : [])]
+      // выбранный вручную город спорит с ресторанами так, будто он покрывает первый день периода
+      const cands = [...periods.map((p) => ({ p, tab: true })), ...(cityPick ? [forced ? { p: period, city: true } : { p: cityPick.p }] : [])]
       const pick = pickSnapshot(cands, period, { earlier: !base })
-      if (!pick?.tab) continue
+      if (!pick?.tab) continue // победил снимок города
       const snap = read(matrixTabPath(orgId, tab, pick.p), null)
       if (!snap?.slice) continue
       // mergeMatching собирает объект по фиксированному списку полей — прочие поля основы (tabsByTarget и т.п.) возвращаем
@@ -522,8 +527,8 @@ export function resolveMatrixFor(orgId, period, { allowLater = true, withTabs = 
     if (base && matching !== base) matching = withNewNames(matching, base, fixedHere)
   }
   // какие города для этого периода зафиксированы (для подписи в шапке)
-  const fixedCities = cityPick && covers(cityPick.p) && Array.isArray(matching?.fixedTargets) ? matching.fixedTargets : []
-  return { matching, snapshotPeriod, tabSnapshots, fixedCities }
+  const fixedCities = cityPick && coversCity(cityPick.p) && Array.isArray(matching?.fixedTargets) ? matching.fixedTargets : []
+  return { matching, snapshotPeriod, tabSnapshots, fixedCities, forced }
 }
 
 /** Снимок + строки и названия из общей матрицы, которых в снимке нет (они без цены — noPriceExact). Исходные объекты не меняются. */
