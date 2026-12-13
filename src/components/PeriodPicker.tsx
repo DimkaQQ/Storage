@@ -48,13 +48,17 @@ export function periodTitle(p: string): string {
  *       'days'  — только «Свои даты» (у «Обновить iiko»: за какие даты загрузить, больше ничего не меняет).
  * compact — маленькая кнопка; prefix — подпись перед значением; title — подсказка кнопки. city — не используется (совместимость).
  */
-export default function PeriodPicker({ periods, value, onChange, only, compact, prefix, title, applyLabel = 'Показать', fixedLabel, alignLeft }: {
+export default function PeriodPicker({ periods, value, onChange, only, compact, prefix, title, applyLabel = 'Показать', fixedLabel, alignLeft, matrixPick, onPickMatrix }: {
   periods: PeriodMeta[]; value: string; onChange: (period: string) => void; city?: string | null
   only?: 'month' | 'days'; compact?: boolean; prefix?: string; title?: string; applyLabel?: string
   /** постоянная надпись кнопки вместо выбранного периода (шапка Проверки цен: «Загрузки (матрицы)») */
   fixedLabel?: string
   /** окно календаря открывается вправо от кнопки (кнопка у левого края, как в «Сохранении матрицы») */
   alignLeft?: boolean
+  /** Проверка цен (13.12.2026, решение заказчика): какой сохранённой матрицей проверять месяц, если за него сохранено несколько
+   *  (например, «весь месяц» и «16 ноя – 30 ноя»). matrixPick — выбранный период сохранения (null — по правилу «первый день месяца»). */
+  matrixPick?: string | null
+  onPickMatrix?: (month: string, matrix: string | null) => void
 }) {
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'month' | 'days'>(only ?? (MONTH_RE.test(value) ? 'month' : 'days'))
@@ -102,7 +106,24 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
       .map((x) => `${MONTH_RE.test(x.period) ? 'весь месяц' : periodTitle(x.period)} · ${x.tab ? x.tab : (x.fixedTargets ?? []).map((c) => CITY[c] ?? c).join(', ')}`)
   }
   const [hoverMonth, setHoverMonth] = useState<string | null>(null)
+  // Варианты матрицы ГОРОДА для месяца: первый — «по правилу» (как на сервере, pickSnapshot: сохранение ровно за месяц, иначе
+  // покрывающее 1-е число с самым поздним началом; нет — общая матрица), дальше — остальные сохранения города, задевающие месяц.
+  // Значение — период сохранения (null — по правилу). Сохранения отдельных ресторанов действуют по правилу, их тут не выбирают.
+  const matrixOptions = (month: string): { value: string | null; label: string }[] => {
+    const a = `${month}-01`, b = `${month}-${pad(lastDay(+month.slice(0, 4), +month.slice(5, 7)))}`
+    const CITY: Record<string, string> = { almaty: 'Алматы', astana: 'Астана' }
+    const city = snaps.filter((x) => !x.tab).map((x) => ({ p: x.period, s: boundsOf(x.period)!, who: (x.fixedTargets ?? []).map((c) => CITY[c] ?? c) })).filter((x) => !!x.s)
+    const def = city.find((x) => x.p === month)
+      ?? city.filter((x) => x.s.a <= a && a <= x.s.b).sort((x, y) => y.s.a.localeCompare(x.s.a) || y.s.b.localeCompare(x.s.b))[0]
+    const name = (x: { p: string; who: string[] }) => `${MONTH_RE.test(x.p) ? 'весь месяц' : periodTitle(x.p)}${x.who.length ? ` · ${x.who.join(', ')}` : ''}`
+    const out: { value: string | null; label: string }[] = [{ value: null, label: def ? name(def) : 'общая матрица (текущие цены)' }]
+    for (const x of city.filter((x) => x.s.a <= b && x.s.b >= a && x.who.length > 0 && x.p !== def?.p).sort((x, y) => x.p.localeCompare(y.p))) out.push({ value: x.p, label: name(x) })
+    return out
+  }
   useEffect(() => { setHoverMonth(null) }, [open, year]) // закрыли/открыли или сменили год — снова легенда, а не карточка прошлого месяца
+  // с выбором матрицы карточка без наведения показывает выбранный месяц — варианты матрицы есть только у него (наведение на другие
+  // месяцы показывает их сведения, а уходя с сетки, карточка возвращается к выбранному)
+  const cardMonth = hoverMonth ?? (onPickMatrix && MONTH_RE.test(value) && value.startsWith(`${year}-`) ? value : null)
 
   const pick = (p: string) => { onChange(p); setOpen(false) }
   // календарь дней
@@ -167,7 +188,10 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
                   const k = `${year}-${pad(i + 1)}`
                   const future = k > thisMonth, on = value === k, isLoaded = loaded.has(k), isFixed = fixedIn(k)
                   return (
-                    <button key={k} disabled={future} onClick={() => pick(k)} onMouseEnter={() => setHoverMonth(k)} onMouseLeave={() => setHoverMonth((h) => (h === k ? null : h))}
+                    <button key={k} disabled={future} onClick={() => {
+                      // месяц с несколькими сохранёнными матрицами: выбрали — окно остаётся открытым, внизу сразу видно выбор матрицы
+                      if (onPickMatrix && MATRIX_SNAPSHOTS && matrixOptions(k).length > 1) { onChange(k); setHoverMonth(null) } else pick(k)
+                    }} onMouseEnter={() => setHoverMonth(k)} onMouseLeave={() => setHoverMonth((h) => (h === k ? null : h))}
                       className={`relative flex h-11 flex-col items-center justify-center rounded-lg border text-sm transition-colors disabled:cursor-default disabled:opacity-30 ${on ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-700 text-fg-200 hover:border-ink-500 hover:bg-ink-800'}`}>
                       <span>{n}</span>
                       <span className="mt-1 flex h-3 items-center justify-center gap-1 leading-none">
@@ -178,13 +202,31 @@ export default function PeriodPicker({ periods, value, onChange, only, compact, 
                   )
                 })}
               </div>
-              {hoverMonth ? (() => {
+              {cardMonth ? (() => {
+                const hoverMonth = cardMonth
                 const saved = MATRIX_SNAPSHOTS ? savedIn(hoverMonth) : []
+                // варианты — только у выбранного месяца (у наведённого другого — сведения, как раньше)
+                const opts = MATRIX_SNAPSHOTS && onPickMatrix && hoverMonth === value ? matrixOptions(hoverMonth) : []
+                const chosen = opts.some((o) => o.value === (matrixPick ?? null)) ? (matrixPick ?? null) : null
                 return (
                   <div className="mt-2 rounded-lg border border-ink-700 bg-ink-900/70 px-2.5 py-2 text-[11px] leading-snug text-fg-400">
                     <div className="font-semibold text-fg-100">{MONTHS[+hoverMonth.slice(5, 7) - 1]} {hoverMonth.slice(0, 4)}</div>
                     <div>{loaded.has(hoverMonth) ? 'Данные из iiko загружены' : 'Данные из iiko ещё не загружены'}</div>
-                    {MATRIX_SNAPSHOTS && (saved.length
+                    {opts.length > 1 ? (
+                      <div className="mt-1">
+                        <div className="text-warn">Проверять по матрице:</div>
+                        {opts.map((o) => {
+                          const on = chosen === o.value
+                          return (
+                            <button key={o.value ?? 'auto'} onClick={() => { onPickMatrix!(hoverMonth, o.value); setOpen(false) }}
+                              className={`mt-1 flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left text-[12px] ${on ? 'border-brand-400 bg-brand-500/20 text-fg-50' : 'border-ink-700 text-fg-200 hover:border-ink-500 hover:bg-ink-800'}`}>
+                              <span className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded-full border ${on ? 'border-brand-400' : 'border-ink-500'}`}>{on && <span className="h-1.5 w-1.5 rounded-full bg-brand-400" />}</span>
+                              <span className="min-w-0">{o.label}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : MATRIX_SNAPSHOTS && (saved.length
                       ? <div className="mt-0.5"><span className="text-warn">Матрица сохранена:</span>{saved.map((s) => <div key={s} className="text-fg-200">{s}</div>)}</div>
                       : <div>Матрица не сохранена — цены из общей матрицы</div>)}
                   </div>

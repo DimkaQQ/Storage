@@ -20,7 +20,7 @@ import { fetchFacts, testConnection, fetchOlapColumns, iikoServerOlapSample, iik
 import { testConnection as testSheetsConnection, syncMatrix, mergeMatching, sliceMatching, stripTabs, DEFAULT_EXCLUDED_TABS, mergeCatalog, applyCatalog, norm as normKey, SHEET_TO_RESTAURANT, SHEET_TO_RESTAURANT_ASTANA } from './sheets.js'
 import { composeRange, monthBounds } from './range.js'
 import { buildDataset, resolveLivePeriod, periodLabelFor, cityForRestaurant } from './dataset.js'
-import { isValidPeriod, MONTH_RE } from './period.js'
+import { isValidPeriod, periodBounds, MONTH_RE } from './period.js'
 import { runIikoProbe } from './iikoProbe.js'
 import { fillSupplierLinksOnce, fillBerryLinksOnce } from './fillSupplierLinks.js'
 import { hashPassword, verifyPassword, signToken, requireAuth, requireAdmin, requireLevel, requireDeveloper, isDeveloper } from './auth.js'
@@ -921,10 +921,16 @@ app.get('/api/matching', requireAuth, (req, res) => {
   // ?period=YYYY-MM — матрица, действующая для этого месяца (см. resolveMatrixFor);
   // null, если ещё не синхронизировали вообще — фронт сам падает на вшитую матрицу
   const period = MATRIX_SNAPSHOTS && typeof req.query.period === 'string' && isValidPeriod(req.query.period) ? req.query.period : null
-  const resolved = resolveMatrixFor(req.auth.orgId, period)
+  // ?matrix=<период сохранения города> — выбор в календаре месяца (Проверка цен, 13.12.2026): проверить месяц ДРУГОЙ сохранённой
+  // матрицей города, задевающей этот месяц (например, «16–30 ноя» вместо «весь ноябрь»). Только существующий снимок, иначе — правило.
+  const pickRaw = typeof req.query.matrix === 'string' ? req.query.matrix : ''
+  const overlaps = (a, b) => { const x = periodBounds(a), y = periodBounds(b); return x.start <= y.end && y.start <= x.end }
+  const forceCity = period && pickRaw && isValidPeriod(pickRaw) && overlaps(pickRaw, period) ? pickRaw : null
+  const resolved = resolveMatrixFor(req.auth.orgId, period, { forceCity })
   const { snapshotPeriod, tabSnapshots, fixedCities } = resolved
+  const pick = resolved.forced ?? null
   const matching = stripTabs(resolved.matching, excludedTabsOf(getSettings(req.auth.orgId))) // служебные листы в программу не попадают
-  res.json(matching ? { ...matching, snapshotPeriod, snapshotLabel: snapshotPeriod ? periodLabelFor(snapshotPeriod) : null, tabSnapshots, fixedCities } : null)
+  res.json(matching ? { ...matching, snapshotPeriod, snapshotLabel: snapshotPeriod ? periodLabelFor(snapshotPeriod) : null, tabSnapshots, fixedCities, matrixPick: pick } : null)
 })
 
 const ALL_CITIES = ['almaty', 'astana']

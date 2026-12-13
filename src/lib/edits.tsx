@@ -235,7 +235,10 @@ interface Ctx {
   period: string
   periodKey: string
   periods: PeriodMeta[]
-  setPeriod: (period: string) => void
+  /** matrix — какой сохранённой матрицей проверять месяц (период сохранения, задевающий месяц); null/не задано — по правилу «первый день» */
+  setPeriod: (period: string, matrix?: string | null) => void
+  /** выбранная вручную сохранённая матрица для открытого месяца (календарь в шапке Проверки цен); null — по правилу */
+  matrixPick: string | null
   /** Если период собран из месячных загрузок по дням: сколько позиций пропущено, потому что у месяца нет подневных данных (нужно перезагрузить месяц). */
   datasetPartial: { skippedItems: number; noDayItems?: number; monthsWithoutDays: string[] } | null
   matching: MatchingTable
@@ -582,11 +585,16 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // действует по месяцам (resolveMatrixFor на сервере): снимок выбранного месяца, иначе
   // ближайший более ранний; иначе — одна общая матрица.
   const matchingReq = useRef(0)
+  // выбранная вручную сохранённая матрица (действует только для открытого периода; смена периода её сбрасывает)
+  const [matrixPick, setMatrixPick] = useState<string | null>(null)
+  const matrixPickRef = useRef<string | null>(null)
   const loadMatching = useCallback(async (period?: string) => {
     const id = ++matchingReq.current
     // Справочники (allPeriods) — база для привязок: товары и поставщики из ВСЕХ матриц, в т.ч. зафиксированных за прошлые месяцы
-    const m = allPeriodsRef.current ? await fetchMatchingAll() : await fetchMatching(MATRIX_SNAPSHOTS ? (period ?? periodKeyRef.current) : undefined)
+    const m = allPeriodsRef.current ? await fetchMatchingAll() : await fetchMatching(MATRIX_SNAPSHOTS ? (period ?? periodKeyRef.current) : undefined, MATRIX_SNAPSHOTS ? matrixPickRef.current : null)
     if (id !== matchingReq.current) return // пока шёл запрос, выбрали другой период — не затираем его матрицу старым ответом
+    // выбранного вручную сохранения больше нет (удалили) — сервер взял матрицу по правилу, сбрасываем выбор
+    if (matrixPickRef.current && !allPeriodsRef.current && !(m as any)?.matrixPick) { matrixPickRef.current = null; setMatrixPick(null) }
     setBackendMatching(m && m.planPairs ? (m as MatchingTable) : null)
     setAllMatchingLoaded(allPeriodsRef.current)
   }, [])
@@ -642,9 +650,12 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     await loadData(periodKeyRef.current)
   }, [loadData])
 
-  const setPeriod = useCallback((period: string) => {
+  const setPeriod = useCallback((period: string, matrix?: string | null) => {
+    const changed = period !== periodKeyRef.current
+    matrixPickRef.current = matrix ?? null; setMatrixPick(matrix ?? null)
+    periodKeyRef.current = period
     setPeriodKey(period)
-    loadData(period)
+    if (changed || matrix === undefined) loadData(period) // сменили только матрицу — закупки те же
     if (MATRIX_SNAPSHOTS) loadMatching(period)
   }, [loadData, loadMatching])
 
@@ -744,7 +755,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // вшитая демо-матрица вместо реальной.
   const matchingIsStale = !backendMatching
   const ownPrices = Object.keys((backendMatching as any)?.tabSnapshots ?? {}).length
-  const matrixPriceLabel = MATRIX_SNAPSHOTS && backendMatching ? ((backendMatching as any).snapshotLabel ?? 'общая матрица') + ((backendMatching as any).fixedCities?.length ? ` (сохранена: ${(backendMatching as any).fixedCities.map((t: string) => t === 'astana' ? 'Астана' : 'Алматы').join(', ')})` : '') + (ownPrices ? ` · у ${ownPrices} ресторан${ownPrices === 1 ? 'а' : 'ов'} свои цены` : '') : null
+  const matrixPriceLabel = MATRIX_SNAPSHOTS && backendMatching ? ((backendMatching as any).snapshotLabel ?? 'общая матрица') + ((backendMatching as any).fixedCities?.length ? ` (сохранена: ${(backendMatching as any).fixedCities.map((t: string) => t === 'astana' ? 'Астана' : 'Алматы').join(', ')})` : '') + (ownPrices ? ` · у ${ownPrices} ресторан${ownPrices === 1 ? 'а' : 'ов'} свои цены` : '') + ((backendMatching as any).matrixPick ? ' · выбрана вручную' : '') : null
   const manualMode = !!status?.manualLinks
   const rows = useMemo(() => computeRows(parsed.base, edits, matching, parsed.restaurants, manualMode), [parsed, edits, matching, manualMode])
   // Поставщик, которого вручную привязали к матрице (edits.supplierLinks), больше не «новый»
@@ -961,7 +972,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
 
   const value: Ctx = {
     edits, rows, rawBase: parsed.base, editCount,
-    period: parsed.period, periodKey, periods, setPeriod, matching, matchingIsStale, matrixPriceLabel, city: parsed.city, category: parsed.category,
+    period: parsed.period, periodKey, periods, setPeriod, matrixPick, matching, matchingIsStale, matrixPriceLabel, city: parsed.city, category: parsed.category,
     restaurants, suppliers, setAllPeriods, allPeriodsLoaded, allPeriodsMode, products: parsed.products,
     backendOnline, datasetPartial, status, syncing: syncing || !!status?.syncing, updateAll, updateStep, updateProgress, cancelUpdate, dataVersion, reloadData, reloadStatus,
     venues, enableVenueByName, disableVenueByName, refreshMatrix,

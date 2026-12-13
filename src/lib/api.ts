@@ -332,7 +332,7 @@ export async function syncMatrix(target?: 'almaty' | 'astana', period?: string, 
   } catch (e) { return { ok: false, message: backendErr(e) } }
 }
 /** null — матрицу ещё не синхронизировали с Google-таблицы вообще; фронт сам падает на вшитую. period — матрица, действующая для этого месяца (снимок месяца, иначе ближайший более ранний). */
-export const fetchMatching = (period?: string) => get<any>(period ? `/api/matching?period=${encodeURIComponent(period)}` : '/api/matching')
+export const fetchMatching = (period?: string, matrix?: string | null) => get<any>(period ? `/api/matching?period=${encodeURIComponent(period)}${matrix ? `&matrix=${encodeURIComponent(matrix)}` : ''}` : '/api/matching')
 /** Справочники: товары и поставщики из всех матриц (общей и всех зафиксированных) */
 export const fetchMatchingAll = () => get<any>('/api/matching-all')
 export async function deleteMatrixSnapshot(period: string, tab?: string): Promise<boolean> {
