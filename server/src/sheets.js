@@ -44,7 +44,10 @@ const isPriceBracket = (inner) => {
   const words = inner.toLowerCase().replace(/[^a-zа-яё]+/g, ' ').trim().split(' ').filter(Boolean)
   return words.length > 0 && words.every((w) => UNIT_WORDS.has(w)) && words.some((w) => PRICE_WORDS.test(w))
 }
-export const nameKeyV2 = (s) => norm(String(s || '').replace(/\(([^()]*)\)/g, (m, inner) => (isPriceBracket(inner) ? ' ' : m)))
+// Цена БЕЗ скобок (13.12.2026: «… жб 2,6 6200/шт» → «5200/шт», «майонез … чистый 15100/шт», «… 67% 8800 - шт», «… 17600-банка»):
+// число от 100, сразу за ним «/» или «-» и единица цены. «500гр», «2,6», «1кор*96шт», «10 шт» не трогаем.
+const PRICE_TAIL = /(^|[\s,;])(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d{3,})(?:[.,]\d+)?\s*[/\-–]\s*(шт|кг|тг|тенге|л|уп|упак|пач|пачка|банка|бан|бут|ведро|блок|кор)\.?(?=$|[\s,;)])/gi
+export const nameKeyV2 = (s) => norm(String(s || '').toLowerCase().replace(/\(([^()]*)\)/g, (m, inner) => (isPriceBracket(inner) ? ' ' : m)).replace(PRICE_TAIL, '$1 '))
 export const normPack = (s) => {
   let p = norm(s)
   p = p.replace(/(?<=\d),(?=\d)/g, '.')
