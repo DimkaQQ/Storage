@@ -585,16 +585,27 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // действует по месяцам (resolveMatrixFor на сервере): снимок выбранного месяца, иначе
   // ближайший более ранний; иначе — одна общая матрица.
   const matchingReq = useRef(0)
-  // выбранная вручную сохранённая матрица (действует только для открытого периода; смена периода её сбрасывает)
+  // выбранная вручную сохранённая матрица месяца (календарь в шапке Проверки цен). Запоминается ДЛЯ КАЖДОГО МЕСЯЦА в этом браузере
+  // (localStorage) — не слетает при переходе на другие страницы, смене месяца туда-обратно и перезагрузке (решение заказчика 13.12.2026)
   const [matrixPick, setMatrixPick] = useState<string | null>(null)
   const matrixPickRef = useRef<string | null>(null)
+  const PICKS_KEY = 'pricecheck-matrix-pick'
+  const readPicks = (): Record<string, string> => { try { return JSON.parse(localStorage.getItem(PICKS_KEY) || '{}') || {} } catch { return {} } }
+  const storePick = (period: string, pick: string | null) => {
+    try { const all = readPicks(); if (pick) all[period] = pick; else delete all[period]; localStorage.setItem(PICKS_KEY, JSON.stringify(all)) } catch { /* нет доступа к хранилищу — выбор просто не запомнится */ }
+  }
+  const applyPickFor = (period: string, pick?: string | null) => {
+    const p = pick === undefined ? (readPicks()[period] ?? null) : pick
+    if (pick !== undefined) storePick(period, pick)
+    matrixPickRef.current = p; setMatrixPick(p)
+  }
   const loadMatching = useCallback(async (period?: string) => {
     const id = ++matchingReq.current
     // Справочники (allPeriods) — база для привязок: товары и поставщики из ВСЕХ матриц, в т.ч. зафиксированных за прошлые месяцы
     const m = allPeriodsRef.current ? await fetchMatchingAll() : await fetchMatching(MATRIX_SNAPSHOTS ? (period ?? periodKeyRef.current) : undefined, MATRIX_SNAPSHOTS ? matrixPickRef.current : null)
     if (id !== matchingReq.current) return // пока шёл запрос, выбрали другой период — не затираем его матрицу старым ответом
     // выбранного вручную сохранения больше нет (удалили) — сервер взял матрицу по правилу, сбрасываем выбор
-    if (matrixPickRef.current && !allPeriodsRef.current && !(m as any)?.matrixPick) { matrixPickRef.current = null; setMatrixPick(null) }
+    if (matrixPickRef.current && !allPeriodsRef.current && m && !(m as any).matrixPick) { storePick(period ?? periodKeyRef.current, null); matrixPickRef.current = null; setMatrixPick(null) }
     setBackendMatching(m && m.planPairs ? (m as MatchingTable) : null)
     setAllMatchingLoaded(allPeriodsRef.current)
   }, [])
@@ -615,6 +626,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
         const months = (list ?? []).filter((p) => /^\d{4}-\d{2}$/.test(p.period))
         const initial = (months.length ? months[months.length - 1].period : list && list.length ? list[list.length - 1].period : null) ?? periodKey
         setPeriodKey(initial)
+        applyPickFor(initial)
         loadData(initial)
         if (MATRIX_SNAPSHOTS) loadMatching(initial)
       })
@@ -652,7 +664,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
 
   const setPeriod = useCallback((period: string, matrix?: string | null) => {
     const changed = period !== periodKeyRef.current
-    matrixPickRef.current = matrix ?? null; setMatrixPick(matrix ?? null)
+    applyPickFor(period, matrix) // не передали матрицу — берётся запомненная для этого месяца
     periodKeyRef.current = period
     setPeriodKey(period)
     if (changed || matrix === undefined) loadData(period) // сменили только матрицу — закупки те же

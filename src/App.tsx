@@ -73,8 +73,6 @@ export default function App() {
   // Справочники — база названий и привязок: месяц там ни при чём. Пока открыта эта страница, весь набор данных — закупки ВСЕХ загруженных
   // месяцев и обоих городов; уходим со страницы — возвращается открытый месяц. (Страницы остаются смонтированными, поэтому следим за page.)
   useEffect(() => { setAllPeriods(page === 'data') }, [page, setAllPeriods])
-  // матрица, выбранная вручную в календаре Проверки цен, действует только там: ушли на другую страницу — снова по правилу
-  useEffect(() => { if (page !== 'pricecheck' && matrixPick) setPeriod(periodKey, null) }, [page]) // eslint-disable-line react-hooks/exhaustive-deps
   const level = levelOf(user)
   // у месяца без загруженных закупок своей подписи нет — берём название выбранного периода («Декабрь 2026»)
   const periodShown = period || periodTitle(periodKey)
