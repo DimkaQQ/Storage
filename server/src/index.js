@@ -378,7 +378,7 @@ app.get('/api/data', requireAuth, (req, res) => {
   res.json(getDataset(req.auth.orgId, period))
 })
 
-app.get('/api/status', requireAuth, (req, res) => res.json({ ...getStatus(req.auth.orgId), syncing: !!syncing[req.auth.orgId], schedule: describeSchedule(req.auth.orgId), manualLinks: getSettings(req.auth.orgId).manualLinks === true, manualFreeze: Number(getSettings(req.auth.orgId).manualFreeze) || 0 }))
+app.get('/api/status', requireAuth, (req, res) => res.json({ ...getStatus(req.auth.orgId), syncing: !!syncing[req.auth.orgId], schedule: describeSchedule(req.auth.orgId), manualLinks: getSettings(req.auth.orgId).manualLinks === true, packPicker: process.env.PACK_PICKER !== '0', manualFreeze: Number(getSettings(req.auth.orgId).manualFreeze) || 0 }))
 
 // Ручной режим сопоставления (см. CLAUDE.md): включается один раз после «Перейти на ручной режим» в Справочниках —
 // все связи товаров и поставщиков фиксируются в программе, автоматика (совпадение по тексту, подбор по похожему названию) выключается.

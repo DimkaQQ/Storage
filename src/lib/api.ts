@@ -14,6 +14,7 @@ export interface SyncStatus {
   syncing?: boolean
   schedule?: { autoEnabled: boolean; interval: string }
   manualFreeze?: number  // версия «заморозки» связей (3 — плюс все строки матрицы с названием из E; 2 — зафиксированы по всем периодам, включая «заказ не по матрице»)
+  packPicker?: boolean  // выбор фасовки в Справочниках включён на этом сервере (env PACK_PICKER, по умолчанию да)
   manualLinks?: boolean  // ручной режим сопоставления включён (автоматика выключена)
 }
 
