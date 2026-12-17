@@ -52,6 +52,7 @@ export function describeEdit(type, p = {}) {
     }
     case 'setPlanOverride': return [E, p.value == null ? 'Сбросил свою плановую цену' : 'Изменил плановую цену', `${keyLabel(p.key)}${p.value == null ? '' : ` → ${p.value}`}`]
     case 'setRowComment': return [E, String(p.value || '').trim() ? 'Оставил комментарий' : 'Удалил комментарий', `${keyLabel(p.key)}${String(p.value || '').trim() ? `: «${cut(p.value, 120)}»` : ''}`]
+    case 'setHiddenLoss': return [E, p.value === true ? 'Скрыл строку в Анализе потерь' : 'Вернул строку в Анализ потерь', keyLabel(p.key)]
     case 'setRowColor': return [E, p.value == null ? 'Убрал цвет строки' : 'Покрасил строку', keyLabel(p.key)]
     case 'setAmbiguousChoice': return [E, p.value == null ? 'Сбросил выбор цены' : 'Выбрал вариант цены', keyLabel(p.key)]
     case 'reset': return [CAT.SYSTEM, 'Сбросил все правки организации', '']

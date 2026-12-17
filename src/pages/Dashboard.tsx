@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { PieChart, Pie, ResponsiveContainer, Tooltip, Cell } from 'recharts'
 import { Row, summarize, byRestaurant, fmt, money, signedMoney, pct, norm, unitsLookIncomparable, STATUS_META, Status } from '../lib/data'
 import { useEdits } from '../lib/edits'
 import StatCard from '../components/StatCard'
 import { Section } from '../components/ui'
 import { ChartTip, C, Legend } from '../components/charts'
-import { IScale, ICheck, IStore, IChevron, IDownload } from '../components/icons'
+import { IScale, ICheck, IStore, IChevron, IDownload, IEdit, IEyeOff, IEye, IClose } from '../components/icons'
+import { useAuth, levelOf, can } from '../lib/auth'
 
 interface WrongSupplierItem {
   supplier: string
@@ -19,11 +21,28 @@ interface WrongSupplierItem {
   delta: number     // План − Факт (та же развёрнутая нотация, что и в Проверке цен и в присланном образце) — отрицательное число = переплата, положительное = сэкономили
   designatedSuppliers: string[]
   priced: string[]  // назначенные, чья цена вошла в «цену из матрицы»
+  rowKey: string      // ключ закупки (как в Проверке цен) — для «Скрыть» и комментария (17.12.2026)
+  comment: string | null
   star: number | null  // отличить одинаковый товар+поставщик, пришедший разной фасовкой (см. perRest ниже) — "Фасоль 400гр банка" и "Фасоль 250гр банка" у одного и того же поставщика выглядели бы как задвоенная строка без этого
 }
 
 export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: string) => void }) {
-  const { venueLabel } = useEdits()
+  const { venueLabel, edits, setHiddenLoss, setRowComment } = useEdits()
+  const canEdit = can.edit(levelOf(useAuth().user))
+  // 17.12.2026 (решение заказчика): строку можно СКРЫТЬ (ложная потеря — например, неверная привязка) и оставить к ней комментарий.
+  // Скрытые не входят в список и итоги; их видно по «Скрытые (N)» у ресторана, там же — «Вернуть». Комментарий — тот же, что в Проверке цен.
+  const hidden = edits.hiddenLosses ?? {}
+  const [showHidden, setShowHidden] = useState<string | null>(null)
+  const [noteFor, setNoteFor] = useState<string | null>(null)
+  // окно комментария — поверх страницы (portal, position: fixed) у кнопки: внутри прокручиваемой таблицы оно обрезалось у нижних строк
+  const [noteAt, setNoteAt] = useState<{ top: number; left: number } | null>(null)
+  useEffect(() => {
+    if (!noteFor) return
+    const close = () => setNoteFor(null) // прокрутили — окно уехало бы от строки, закрываем
+    window.addEventListener('scroll', close, true); window.addEventListener('resize', close)
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close) }
+  }, [noteFor])
+  const [draft, setDraft] = useState('')
   const s = useMemo(() => summarize(rows), [rows])
   const [expanded, setExpanded] = useState<string | null>(null)
 
@@ -44,6 +63,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
             supplier: x.supplier, product: x.productLabel ?? x.product, pack: x.pack, qty: x.qty,
             unit, planUnit, fact, plan, delta: plan - fact,
             designatedSuppliers: x.designatedSuppliers, priced: x.designatedPriced?.length ? x.designatedPriced : x.designatedSuppliers, star: null as number | null,
+            rowKey: x.rowKey, comment: x.userComment ?? null,
           }
         })
       // Звёздочки — один и тот же товар у одного и того же поставщика может
@@ -96,31 +116,35 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
         placedStarGroups.add(k)
         items.push(...starGroups.get(k)!)
       }
-      const fact = items.reduce((sum, it) => sum + it.fact, 0)
-      const plan = items.reduce((sum, it) => sum + it.plan, 0)
-      return { name: r.name, fact, plan, delta: plan - fact, items }
+      const shown = items.filter((it) => !hidden[it.rowKey])
+      const hiddenItems = items.filter((it) => hidden[it.rowKey])
+      const fact = shown.reduce((sum, it) => sum + it.fact, 0)
+      const plan = shown.reduce((sum, it) => sum + it.plan, 0)
+      return { name: r.name, fact, plan, delta: plan - fact, items: shown, hiddenItems }
     })
-      .filter((r) => r.fact > 0)
+      .filter((r) => r.items.length > 0 || r.hiddenItems.length > 0)
       .sort((a, b) => a.delta - b.delta),
-    [rows],
+    [rows, hidden],
   )
 
   // Та же форма, что и в присланном образце (итоговая строка сверху, потом
   // Наименование/Кол-во/План-Факт за ед./Итого план/Итого факт/Разница) —
   // плюс Поставщик и "Должны у", их в образце не было, но без них разбивку
   // не с чем сверить вручную, когда позиций много.
-  const exportRestaurant = async (r: { name: string; fact: number; plan: number; delta: number; items: WrongSupplierItem[] }) => {
+  const exportRestaurant = async (r: { name: string; fact: number; plan: number; delta: number; items: WrongSupplierItem[]; hiddenItems: WrongSupplierItem[] }) => {
     const XLSX = await import('xlsx')
     const title = [`Заказ не по матрице — ${venueLabel(r.name)}`]
     const totalsRow = ['Итого закупили не по матрице', 'Итого если бы по матрице', 'Разница']
     const totalsVals = [r.fact, r.plan, r.delta]
-    const head = ['Наименование/сырьё', 'Купили у', 'Фасовка', 'Кол-во', 'План (за ед.)', 'Факт (за ед.)', 'Итого план', 'Итого факт', 'Разница', 'По матрице (должны у)']
-    const lines = r.items.map((it) => [
+    const head = ['Наименование/сырьё', 'Купили у', 'Фасовка', 'Кол-во', 'План (за ед.)', 'Факт (за ед.)', 'Итого план', 'Итого факт', 'Разница', 'По матрице (должны у)', 'Комментарий']
+    const line = (it: WrongSupplierItem) => [
       it.star != null ? `${it.product} ★${it.star}` : it.product, it.supplier, it.pack, it.qty,
-      it.planUnit, it.unit, it.plan, it.fact, it.delta, it.priced.join(', '),
-    ])
-    const ws = XLSX.utils.aoa_to_sheet([title, [], totalsRow, totalsVals, [], head, ...lines])
-    ws['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }]
+      it.planUnit, it.unit, it.plan, it.fact, it.delta, it.priced.join(', '), it.comment ?? '',
+    ]
+    // скрытые строки — отдельным блоком ниже, в итоги не входят
+    const hiddenBlock = r.hiddenItems.length ? [[], ['Скрытые строки (не входят в итоги)'], head, ...r.hiddenItems.map(line)] : []
+    const ws = XLSX.utils.aoa_to_sheet([title, [], totalsRow, totalsVals, [], head, ...r.items.map(line), ...hiddenBlock])
+    ws['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 40 }]
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, 'Не по матрице')
     const safe = (x: string) => x.replace(/\s+/g, '_').replace(/[\\/:*?"<>|]/g, '')
@@ -222,13 +246,14 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                         <table className="w-full table-fixed text-xs">
                           <thead className="sticky top-0 bg-ink-900/90">
                             <tr>
-                              <th className="w-[20%] px-2 py-1.5 text-left font-medium text-fg-500">Наименование/сырьё</th>
-                              <th className="w-[12%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">закуплено за 1 месяц, количество в кг/шт</th>
-                              <th className="w-[12%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">цена за 1кг из матрицы</th>
-                              <th className="w-[12%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">цена за 1кг из iiko</th>
-                              <th className="w-[15%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">Итого в тенге должно быть по цене указанной в матрице</th>
-                              <th className="w-[15%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">Итого в тенге по факту закупленно из отчета iiko</th>
-                              <th className="w-[14%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">Разница в тенге</th>
+                              <th className="w-[19%] px-2 py-1.5 text-left font-medium text-fg-500">Наименование/сырьё</th>
+                              <th className="w-[11%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">закуплено за 1 месяц, количество в кг/шт</th>
+                              <th className="w-[11%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">цена за 1кг из матрицы</th>
+                              <th className="w-[11%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">цена за 1кг из iiko</th>
+                              <th className="w-[14%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">Итого в тенге должно быть по цене указанной в матрице</th>
+                              <th className="w-[14%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">Итого в тенге по факту закупленно из отчета iiko</th>
+                              <th className="w-[12%] px-2 py-1.5 text-center font-medium leading-tight text-fg-500">Разница в тенге</th>
+                              <th className="w-[8%] px-1 py-1.5" aria-label="Действия" />
                             </tr>
                           </thead>
                           <tbody>
@@ -244,6 +269,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                   {/* 9.12.2026: раньше здесь был только поставщик закупки, и цену из матрицы читали как его цену («у Азык нет такой
                                       цены»). Цена из матрицы — это цена поставщика, у которого НАДО было купить, поэтому пишем обоих. */}
                                   <div className="truncate text-[10px] font-normal text-fg-500" title={`Купили у: ${it.supplier}`}>Купили у: {it.supplier}</div>
+                                  {it.comment && <div className="truncate text-[10px] italic text-brand-300" title={it.comment}>💬 {it.comment}</div>}
                                   <div className="truncate text-[10px] font-normal text-warn" title={`По матрице: ${it.priced.join(', ')}${it.designatedSuppliers.length > it.priced.length ? ` · у остальных по матрице цена выше или не указана: ${it.designatedSuppliers.filter((s) => !it.priced.includes(s)).join(', ')}` : ''}`}>По матрице: {it.priced.join(', ') || '—'}</div>
                                 </td>
                                 <td className="truncate px-2 py-1.5 text-center tabnum text-fg-400" title={fmt(it.qty)}>{fmt(it.qty)}</td>
@@ -254,11 +280,62 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                 <td className={`truncate px-2 py-1.5 text-center tabnum font-semibold ${it.delta > 0 ? 'text-good' : 'text-warn'}`} title={signedMoney(it.delta)}>
                                   {signedMoney(it.delta)}
                                 </td>
+                                <td className="relative px-1 py-1.5 text-center">
+                                  {canEdit && (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      <button onClick={(e) => {
+                                        const rc = e.currentTarget.getBoundingClientRect(), H = 170, W = 256
+                                        setNoteAt({ top: rc.bottom + H + 8 > window.innerHeight ? Math.max(8, rc.top - H - 4) : rc.bottom + 4, left: Math.max(8, Math.min(rc.right - W, window.innerWidth - W - 8)) })
+                                        setNoteFor(noteFor === it.rowKey ? null : it.rowKey); setDraft(it.comment ?? '')
+                                      }}
+                                        title={it.comment ? 'Изменить комментарий' : 'Комментарий'} className={`rounded-md p-1 hover:bg-ink-750 ${it.comment ? 'text-brand-300' : 'text-fg-500'}`}><IEdit width={13} height={13} /></button>
+                                      <button onClick={() => setHiddenLoss(it.rowKey, true)} title="Скрыть: строка уйдёт из списка и итогов (вернуть — «Скрытые» ниже)"
+                                        className="rounded-md p-1 text-fg-500 hover:bg-ink-750 hover:text-fg-200"><IEyeOff width={13} height={13} /></button>
+                                    </span>
+                                  )}
+                                  {canEdit && noteFor === it.rowKey && noteAt && createPortal(
+                                    <div style={{ position: 'fixed', top: noteAt.top, left: noteAt.left }} className="z-50 w-64 rounded-xl border border-ink-600 bg-ink-800 p-3 text-left shadow-card">
+                                      <div className="mb-2 flex items-center justify-between">
+                                        <span className="text-xs font-medium text-fg-300">Комментарий к строке</span>
+                                        <button onClick={() => setNoteFor(null)} className="text-fg-500 hover:text-fg-300"><IClose width={14} height={14} /></button>
+                                      </div>
+                                      <textarea autoFocus rows={3} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Например: неверная привязка, не потеря"
+                                        className="w-full rounded-lg border border-ink-600 bg-ink-900/60 p-2 text-xs text-fg-100 outline-none focus:border-brand-400" />
+                                      <div className="mt-2 flex justify-end gap-2">
+                                        {it.comment && <button onClick={() => { setRowComment(it.rowKey, null); setNoteFor(null) }} className="rounded-md px-2 py-1 text-xs text-fg-400 hover:text-bad">Удалить</button>}
+                                        <button onClick={() => { setRowComment(it.rowKey, draft.trim() || null); setNoteFor(null) }} className="rounded-md bg-brand-500 px-2.5 py-1 text-xs font-medium text-white hover:bg-brand-600">Сохранить</button>
+                                      </div>
+                                    </div>,
+                                    document.body,
+                                  )}
+                                </td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
                       </div>
+                      {r.hiddenItems.length > 0 && (
+                        <div className="mt-2">
+                          <button onClick={() => setShowHidden(showHidden === r.name ? null : r.name)} className="inline-flex items-center gap-1 text-xs text-fg-400 hover:text-fg-200">
+                            <IChevron width={11} height={11} className={`transition-transform ${showHidden === r.name ? 'rotate-90' : ''}`} />
+                            Скрытые ({r.hiddenItems.length}) — не входят в итоги
+                          </button>
+                          {showHidden === r.name && (
+                            <div className="mt-1.5 space-y-1">
+                              {r.hiddenItems.map((it) => (
+                                <div key={it.rowKey} className="flex items-center gap-3 rounded-lg border border-ink-700/40 px-2 py-1.5 text-xs text-fg-400">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate text-fg-300">{it.product}{it.star != null && <span className="ml-1 text-brand-300">★{it.star}</span>} · <span className="text-fg-500">купили у {it.supplier}</span></div>
+                                    {it.comment && <div className="truncate italic text-brand-300" title={it.comment}>💬 {it.comment}</div>}
+                                  </div>
+                                  <span className="shrink-0 tabnum">{signedMoney(it.delta)}</span>
+                                  {canEdit && <button onClick={() => setHiddenLoss(it.rowKey, false)} title="Вернуть строку в список и итоги" className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-fg-400 hover:bg-ink-750 hover:text-fg-100"><IEye width={13} height={13} /> Вернуть</button>}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

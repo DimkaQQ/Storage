@@ -563,11 +563,12 @@ export interface Edits {
   newVenues: Record<string, true>          // точки, добавленные вручную (ещё нет закупок в iiko)
   rowComments: Record<string, string>      // buildRowKey(...) -> свой комментарий пользователя к этой ровно закупке (Проверка цен)
   rowColors: Record<string, RowColor>      // buildRowKey(...) -> цветовая метка строки, если поставили вручную
+  hiddenLosses?: Record<string, true>     // buildRowKey(...) -> строку «Заказ не по матрице» скрыли в Анализе потерь (17.12.2026): не входит в список и итоги потерь
   ambiguousChoices: Record<string, AmbiguousVariant>  // buildRowKey(...) -> какой из нескольких вариантов (см. AmbiguousVariant) реально был куплен — выбор на КОНКРЕТНУЮ закупку конкретного периода, не на поставщик+товар вообще (другая закупка/другой месяц разруливается заново)
 }
 export const EMPTY_EDITS: Edits = {
   productRenames: {}, supplierRenames: {}, acknowledgedSuppliers: {}, productPackOverride: {}, packAliases: {}, productLinks: {}, supplierLinks: {}, planOverrides: {}, venueOverrides: {}, newVenues: {},
-  rowComments: {}, rowColors: {}, ambiguousChoices: {},
+  rowComments: {}, rowColors: {}, ambiguousChoices: {}, hiddenLosses: {},
 }
 
 export interface FasovkaOption { pack: string; price: number; label: string | null }

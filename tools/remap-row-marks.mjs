@@ -18,7 +18,7 @@ const keyOf = (period, r, it) => [period, norm(r), norm(it.s), norm(it.p), normP
 const baseOf = (key) => key.split('::').slice(0, 5).join('::')
 
 const db = new DatabaseSync(join(DATA, 'edits.db'))
-const TABLES = [['row_colors', 'цвет'], ['row_comments', 'заметка'], ['ambiguous_choices', 'выбор варианта']]
+const TABLES = [['row_colors', 'цвет'], ['row_comments', 'заметка'], ['ambiguous_choices', 'выбор варианта'], ['hidden_losses', 'скрытие в Анализе потерь']]
 if (APPLY) {
   const bak = join(DATA, `edits-before-remap-${new Date().toISOString().replace(/[:.]/g, '-')}.db`)
   db.exec(`VACUUM INTO '${bak.replace(/'/g, "''")}'`)
@@ -44,6 +44,7 @@ const load = (org, period) => {
 let moved = 0, lost = 0
 const lostBy = new Map()
 for (const [table, what] of TABLES) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue // в старой базе таблицы может не быть
   const rows = db.prepare(`SELECT org_id, key FROM ${table}`).all()
   const has = new Set(rows.map((r) => `${r.org_id}\u0001${r.key}`))
   for (const { org_id: org, key } of rows) {

@@ -48,6 +48,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS row_comments      (org_id TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS row_colors        (org_id TEXT NOT NULL, key TEXT NOT NULL, color TEXT NOT NULL, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS ambiguous_choices (org_id TEXT NOT NULL, key TEXT NOT NULL, price REAL NOT NULL, label TEXT, PRIMARY KEY (org_id, key));
+  CREATE TABLE IF NOT EXISTS hidden_losses     (org_id TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (org_id, key));
 `)
 // Миграция: product_links изначально была без pack (ключ привязки стал
 // учитывать фасовку позже) — на уже существующих базах столбца может не
@@ -72,7 +73,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS audit_log (
 )`)
 db.exec('CREATE INDEX IF NOT EXISTS audit_log_org ON audit_log (org_id, id)')
 
-const TABLES = ['product_renames', 'supplier_renames', 'venue_overrides', 'new_venues', 'acknowledged_suppliers', 'product_pack_override', 'pack_aliases', 'product_links', 'supplier_links', 'plan_overrides', 'row_comments', 'row_colors', 'ambiguous_choices']
+const TABLES = ['product_renames', 'supplier_renames', 'venue_overrides', 'new_venues', 'acknowledged_suppliers', 'product_pack_override', 'pack_aliases', 'product_links', 'supplier_links', 'plan_overrides', 'row_comments', 'row_colors', 'ambiguous_choices', 'hidden_losses']
 
 /* ---------- reads: assemble the full Edits object a client expects ---------- */
 
@@ -132,7 +133,10 @@ function readEdits(db, orgId) {
     db.prepare('SELECT key, color FROM row_colors WHERE org_id=?').all(orgId).map((r) => [r.key, r.color]))
   const ambiguousChoices = Object.fromEntries(
     db.prepare('SELECT key, price, label FROM ambiguous_choices WHERE org_id=?').all(orgId).map((r) => [r.key, { price: r.price, label: r.label ?? null }]))
-  return { productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices }
+  // таблицы может не быть в старой копии базы (restore.tar до 17.12.2026) — тогда скрытых нет
+  let hiddenLosses = {}
+  try { hiddenLosses = Object.fromEntries(db.prepare('SELECT key FROM hidden_losses WHERE org_id=?').all(orgId).map((r) => [r.key, true])) } catch { /* нет таблицы */ }
+  return { productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices, hiddenLosses }
 }
 
 function hasAnyRows(orgId) {
@@ -327,6 +331,14 @@ export function setRowComment(orgId, key, value) {
   else db.prepare('INSERT INTO row_comments (org_id, key, text) VALUES (?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET text=excluded.text').run(orgId, k, v)
 }
 
+/** Анализ потерь: строку «Заказ не по матрице» (key = rowKey закупки) скрыли — она не входит в список и итоги потерь. value: true — скрыть, иначе вернуть. */
+export function setHiddenLoss(orgId, key, value) {
+  const k = str(key)
+  if (!k) return
+  if (value === true) db.prepare('INSERT INTO hidden_losses (org_id, key) VALUES (?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, k)
+  else db.prepare('DELETE FROM hidden_losses WHERE org_id=? AND key=?').run(orgId, k)
+}
+
 // Та же палитра, что ROW_COLORS в lib/data.ts — держим списком тут же,
 // чтобы не завести где-то произвольный текст цвета мимо палитры.
 const VALID_ROW_COLORS = new Set(['red', 'orange', 'yellow', 'green', 'blue', 'purple'])
@@ -428,6 +440,10 @@ export function replaceAllEdits(orgId, e) {
       const k = str(key); if (!k) continue
       const v = String(text || '').trim(); if (!v) continue
       db.prepare('INSERT INTO row_comments (org_id, key, text) VALUES (?,?,?)').run(orgId, k, v)
+    }
+    for (const [key, on] of Object.entries(plainObject(edits.hiddenLosses))) {
+      const k = str(key); if (!k || on !== true) continue
+      db.prepare('INSERT INTO hidden_losses (org_id, key) VALUES (?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, k)
     }
     for (const [key, color] of Object.entries(plainObject(edits.rowColors))) {
       const k = str(key); if (!k || !VALID_ROW_COLORS.has(color)) continue

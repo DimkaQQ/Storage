@@ -19,6 +19,7 @@ function normalize(p: any): Edits {
     newVenues: p?.newVenues ?? {},
     rowComments: p?.rowComments ?? {},
     rowColors: p?.rowColors ?? {},
+    hiddenLosses: p?.hiddenLosses ?? {},
     ambiguousChoices: p?.ambiguousChoices ?? {},
   }
 }
@@ -110,6 +111,8 @@ async function syncUndoToServer(current: Edits, target: Edits): Promise<boolean>
     results.push(applyEditOp('setRowComment', { key: k, value: target.rowComments[k] ?? null }))
   for (const k of diffKeys(current.rowColors, target.rowColors))
     results.push(applyEditOp('setRowColor', { key: k, value: target.rowColors[k] ?? null }))
+  for (const k of diffKeys(current.hiddenLosses ?? {}, target.hiddenLosses ?? {}))
+    results.push(applyEditOp('setHiddenLoss', { key: k, value: target.hiddenLosses?.[k] === true }))
   for (const k of diffKeys(current.ambiguousChoices, target.ambiguousChoices))
     results.push(applyEditOp('setAmbiguousChoice', { key: k, value: target.ambiguousChoices[k] ?? null }))
   const undoSup = diffKeys(current.supplierLinks, target.supplierLinks).map((k) => ({ key: k, value: target.supplierLinks[k] ?? null }))
@@ -310,6 +313,8 @@ interface Ctx {
   setPlanOverride: (key: string, value: number | null) => void
   setRowComment: (key: string, value: string | null) => void
   setRowColor: (key: string, value: RowColor | null) => void
+  /** Анализ потерь: скрыть строку «Заказ не по матрице» (true) или вернуть (false); key = rowKey закупки. Сохраняется сразу. */
+  setHiddenLoss: (key: string, hidden: boolean) => void
   // Какой из нескольких неоднозначных вариантов (см. AmbiguousVariant в
   // lib/data.ts) реально купили — на ЭТУ ровно закупку (key = buildRowKey),
   // не на поставщик+товар вообще. Автосохраняется сразу, как rowComments/
@@ -926,6 +931,15 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     })
     applyEditOp('setRowColor', { key, value }).then(reportOpResult)
   }, [updateEdits, reportOpResult])
+  const setHiddenLoss = useCallback((key: string, hidden: boolean) => {
+    updateEdits((e) => {
+      const next = { ...(e.hiddenLosses ?? {}) }
+      if (hidden) next[key] = true
+      else delete next[key]
+      return { ...e, hiddenLosses: next }
+    })
+    applyEditOp('setHiddenLoss', { key, value: hidden }).then(reportOpResult)
+  }, [updateEdits, reportOpResult])
   const setAmbiguousChoice = useCallback((key: string, value: AmbiguousVariant | null) => {
     updateEdits((e) => {
       const next = { ...e.ambiguousChoices }
@@ -954,6 +968,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
       newVenues: e.newVenues ?? {},
       rowComments: e.rowComments ?? {},
       rowColors: e.rowColors ?? {},
+      hiddenLosses: e.hiddenLosses ?? {},
       ambiguousChoices: e.ambiguousChoices ?? {},
     }
     updateEdits(() => next)
@@ -991,7 +1006,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     venues, enableVenueByName, disableVenueByName, refreshMatrix,
     renameProduct, renameSupplier, setVenue,
     venueLabel,
-    acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setAmbiguousChoice,
+    acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setHiddenLoss, setAmbiguousChoice,
     reset, replaceAll, undo, canUndo,
     saveError,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,
