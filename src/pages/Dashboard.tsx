@@ -22,6 +22,7 @@ interface WrongSupplierItem {
   designatedSuppliers: string[]
   priced: string[]  // назначенные, чья цена вошла в «цену из матрицы»
   rowKey: string      // ключ закупки (как в Проверке цен) — для «Скрыть» и комментария (17.12.2026)
+  off: boolean        // скрыта: остаётся в таблице серой, в итоги не входит
   comment: string | null
   star: number | null  // отличить одинаковый товар+поставщик, пришедший разной фасовкой (см. perRest ниже) — "Фасоль 400гр банка" и "Фасоль 250гр банка" у одного и того же поставщика выглядели бы как задвоенная строка без этого
 }
@@ -32,7 +33,6 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
   // 17.12.2026 (решение заказчика): строку можно СКРЫТЬ (ложная потеря — например, неверная привязка) и оставить к ней комментарий.
   // Скрытые не входят в список и итоги; их видно по «Скрытые (N)» у ресторана, там же — «Вернуть». Комментарий — тот же, что в Проверке цен.
   const hidden = edits.hiddenLosses ?? {}
-  const [showHidden, setShowHidden] = useState<string | null>(null)
   const [noteFor, setNoteFor] = useState<string | null>(null)
   // окно комментария — поверх страницы (portal, position: fixed) у кнопки: внутри прокручиваемой таблицы оно обрезалось у нижних строк
   const [noteAt, setNoteAt] = useState<{ top: number; left: number } | null>(null)
@@ -63,7 +63,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
             supplier: x.supplier, product: x.productLabel ?? x.product, pack: x.pack, qty: x.qty,
             unit, planUnit, fact, plan, delta: plan - fact,
             designatedSuppliers: x.designatedSuppliers, priced: x.designatedPriced?.length ? x.designatedPriced : x.designatedSuppliers, star: null as number | null,
-            rowKey: x.rowKey, comment: x.userComment ?? null,
+            rowKey: x.rowKey, comment: x.userComment ?? null, off: !!hidden[x.rowKey],
           }
         })
       // Звёздочки — один и тот же товар у одного и того же поставщика может
@@ -116,13 +116,13 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
         placedStarGroups.add(k)
         items.push(...starGroups.get(k)!)
       }
-      const shown = items.filter((it) => !hidden[it.rowKey])
-      const hiddenItems = items.filter((it) => hidden[it.rowKey])
-      const fact = shown.reduce((sum, it) => sum + it.fact, 0)
-      const plan = shown.reduce((sum, it) => sum + it.plan, 0)
-      return { name: r.name, fact, plan, delta: plan - fact, items: shown, hiddenItems }
+      // скрытые (17.12.2026, решение заказчика) остаются в таблице на своём месте серыми, но в итоги не входят
+      const counted = items.filter((it) => !it.off)
+      const fact = counted.reduce((sum, it) => sum + it.fact, 0)
+      const plan = counted.reduce((sum, it) => sum + it.plan, 0)
+      return { name: r.name, fact, plan, delta: plan - fact, items, offCount: items.length - counted.length }
     })
-      .filter((r) => r.items.length > 0 || r.hiddenItems.length > 0)
+      .filter((r) => r.items.length > 0)
       .sort((a, b) => a.delta - b.delta),
     [rows, hidden],
   )
@@ -131,20 +131,19 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
   // Наименование/Кол-во/План-Факт за ед./Итого план/Итого факт/Разница) —
   // плюс Поставщик и "Должны у", их в образце не было, но без них разбивку
   // не с чем сверить вручную, когда позиций много.
-  const exportRestaurant = async (r: { name: string; fact: number; plan: number; delta: number; items: WrongSupplierItem[]; hiddenItems: WrongSupplierItem[] }) => {
+  const exportRestaurant = async (r: { name: string; fact: number; plan: number; delta: number; items: WrongSupplierItem[] }) => {
     const XLSX = await import('xlsx')
     const title = [`Заказ не по матрице — ${venueLabel(r.name)}`]
     const totalsRow = ['Итого закупили не по матрице', 'Итого если бы по матрице', 'Разница']
     const totalsVals = [r.fact, r.plan, r.delta]
-    const head = ['Наименование/сырьё', 'Купили у', 'Фасовка', 'Кол-во', 'План (за ед.)', 'Факт (за ед.)', 'Итого план', 'Итого факт', 'Разница', 'По матрице (должны у)', 'Комментарий']
+    const head = ['Наименование/сырьё', 'Купили у', 'Фасовка', 'Кол-во', 'План (за ед.)', 'Факт (за ед.)', 'Итого план', 'Итого факт', 'Разница', 'По матрице (должны у)', 'Комментарий', 'В расчёте']
     const line = (it: WrongSupplierItem) => [
       it.star != null ? `${it.product} ★${it.star}` : it.product, it.supplier, it.pack, it.qty,
-      it.planUnit, it.unit, it.plan, it.fact, it.delta, it.priced.join(', '), it.comment ?? '',
+      it.planUnit, it.unit, it.plan, it.fact, it.delta, it.priced.join(', '), it.comment ?? '', it.off ? 'нет (скрыта)' : 'да',
     ]
-    // скрытые строки — отдельным блоком ниже, в итоги не входят
-    const hiddenBlock = r.hiddenItems.length ? [[], ['Скрытые строки (не входят в итоги)'], head, ...r.hiddenItems.map(line)] : []
-    const ws = XLSX.utils.aoa_to_sheet([title, [], totalsRow, totalsVals, [], head, ...r.items.map(line), ...hiddenBlock])
-    ws['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 40 }]
+    // скрытые — на своём месте с «В расчёте: нет», в итоги не входят
+    const ws = XLSX.utils.aoa_to_sheet([title, [], totalsRow, totalsVals, [], head, ...r.items.map(line)])
+    ws['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 40 }, { wch: 12 }]
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, 'Не по матрице')
     const safe = (x: string) => x.replace(/\s+/g, '_').replace(/[\\/:*?"<>|]/g, '')
@@ -258,9 +257,10 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                           </thead>
                           <tbody>
                             {r.items.map((it, i) => (
-                              <tr key={i} className="border-t border-ink-700/40">
+                              <tr key={i} className={`border-t border-ink-700/40 ${it.off ? 'bg-ink-900/40 [&>td:not(:last-child)]:opacity-50 [&>td:not(:last-child)]:grayscale' : ''}`} title={it.off ? 'Скрыта: не входит в итоги' : undefined}>
                                 <td className="max-w-0 px-2 py-1.5 text-fg-200">
                                   <div className="truncate">
+                                    {it.off && <span className="mr-1 rounded bg-ink-700 px-1 text-[9px] font-medium uppercase text-fg-400">не в расчёте</span>}
                                     {it.product}
                                     {it.star != null && (
                                       <span className="ml-1 font-semibold text-brand-300" title={`Та же позиция у этого поставщика, но другая фасовка: ${it.pack || '—'}`}>★{it.star}</span>
@@ -289,8 +289,8 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                         setNoteFor(noteFor === it.rowKey ? null : it.rowKey); setDraft(it.comment ?? '')
                                       }}
                                         title={it.comment ? 'Изменить комментарий' : 'Комментарий'} className={`rounded-md p-1 hover:bg-ink-750 ${it.comment ? 'text-brand-300' : 'text-fg-500'}`}><IEdit width={13} height={13} /></button>
-                                      <button onClick={() => setHiddenLoss(it.rowKey, true)} title="Скрыть: строка уйдёт из списка и итогов (вернуть — «Скрытые» ниже)"
-                                        className="rounded-md p-1 text-fg-500 hover:bg-ink-750 hover:text-fg-200"><IEyeOff width={13} height={13} /></button>
+                                      <button onClick={() => setHiddenLoss(it.rowKey, !it.off)} title={it.off ? 'Вернуть в расчёт' : 'Скрыть: строка станет серой и не войдёт в итоги'}
+                                        className={`rounded-md p-1 hover:bg-ink-750 ${it.off ? 'text-brand-300 opacity-100' : 'text-fg-500 hover:text-fg-200'}`}>{it.off ? <IEye width={13} height={13} /> : <IEyeOff width={13} height={13} />}</button>
                                     </span>
                                   )}
                                   {canEdit && noteFor === it.rowKey && noteAt && createPortal(
@@ -314,28 +314,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                           </tbody>
                         </table>
                       </div>
-                      {r.hiddenItems.length > 0 && (
-                        <div className="mt-2">
-                          <button onClick={() => setShowHidden(showHidden === r.name ? null : r.name)} className="inline-flex items-center gap-1 text-xs text-fg-400 hover:text-fg-200">
-                            <IChevron width={11} height={11} className={`transition-transform ${showHidden === r.name ? 'rotate-90' : ''}`} />
-                            Скрытые ({r.hiddenItems.length}) — не входят в итоги
-                          </button>
-                          {showHidden === r.name && (
-                            <div className="mt-1.5 space-y-1">
-                              {r.hiddenItems.map((it) => (
-                                <div key={it.rowKey} className="flex items-center gap-3 rounded-lg border border-ink-700/40 px-2 py-1.5 text-xs text-fg-400">
-                                  <div className="min-w-0 flex-1">
-                                    <div className="truncate text-fg-300">{it.product}{it.star != null && <span className="ml-1 text-brand-300">★{it.star}</span>} · <span className="text-fg-500">купили у {it.supplier}</span></div>
-                                    {it.comment && <div className="truncate italic text-brand-300" title={it.comment}>💬 {it.comment}</div>}
-                                  </div>
-                                  <span className="shrink-0 tabnum">{signedMoney(it.delta)}</span>
-                                  {canEdit && <button onClick={() => setHiddenLoss(it.rowKey, false)} title="Вернуть строку в список и итоги" className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-fg-400 hover:bg-ink-750 hover:text-fg-100"><IEye width={13} height={13} /> Вернуть</button>}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
+                      {r.offCount > 0 && <div className="mt-1.5 text-[11px] text-fg-500">Серые строки ({r.offCount}) скрыты — не входят в итоги. Вернуть — 👁 в строке.</div>}
                     </div>
                   )}
                 </div>
