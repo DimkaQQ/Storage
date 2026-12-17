@@ -156,9 +156,12 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
     XLSX.writeFile(wb, `ne-po-matrice-${safe(venueLabel(r.name))}-${todayStr}.xlsx`)
   }
   const totals = useMemo(
-    () => perRest.reduce((acc, r) => ({ fact: acc.fact + r.fact, plan: acc.plan + r.plan, delta: acc.delta + r.delta, off: acc.off + r.offCount }), { fact: 0, plan: 0, delta: 0, off: 0 }),
+    () => perRest.reduce((acc, r) => ({ fact: acc.fact + r.fact, plan: acc.plan + r.plan, delta: acc.delta + r.delta }), { fact: 0, plan: 0, delta: 0 }),
     [perRest],
   )
+
+  // скрытые строки «Заказ не по матрице» — по тому же набору строк, что и s (summarize)
+  const offCount = useMemo(() => rows.filter((r) => r.unit != null && r.status === 'wrongSupplier' && hidden[r.rowKey]).length, [rows, hidden])
 
   const statusData = useMemo(() => {
     const order: Status[] = ['ok', 'wrongSupplier', 'nomatrix']
@@ -180,7 +183,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
       <div className="grid grid-cols-4 gap-4">
         <StatCard delay={0} label="Позиций проверено" info="Все закупленные позиции за период" value={fmt(s.positions)} accent="brand" icon={<IStore width={16} height={16} />} />
         <StatCard delay={60} label="По матрице" info="Доля позиций, для которых нашлась плановая цена у назначенного поставщика." value={pct(s.matchRate).replace('+', '')} sub={`${fmt(s.matched)} из ${fmt(s.positions)}`} accent="good" icon={<ICheck width={16} height={16} />} />
-        <StatCard delay={120} label="Заказ не по матрице" info="Товар есть в матрице для этой точки, но куплен не у назначенного поставщика." value={fmt(s.wrongSupplierCount - totals.off)} sub={totals.off > 0 ? `скрыто: ${fmt(totals.off)}` : undefined} accent="warn" icon={<IScale width={16} height={16} />} />
+        <StatCard delay={120} label="Заказ не по матрице" info="Товар есть в матрице для этой точки, но куплен не у назначенного поставщика." value={fmt(s.wrongSupplierCount - offCount)} sub={offCount > 0 ? `скрыто: ${fmt(offCount)}` : undefined} accent="warn" icon={<IScale width={16} height={16} />} />
         <StatCard delay={180} label="Нет в матрице" infoAlign="right" info="Товара нет в плановой матрице ни у одного поставщика для этой точки." value={fmt(s.noMatrixCount)} accent="warn" icon={<IScale width={16} height={16} />} />
       </div>
 
