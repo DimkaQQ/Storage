@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PieChart, Pie, ResponsiveContainer, Tooltip, Cell } from 'recharts'
 import { Row, summarize, byRestaurant, fmt, money, signedMoney, pct, norm, unitsLookIncomparable, STATUS_META, Status } from '../lib/data'
@@ -31,7 +31,8 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
   const { venueLabel, edits, setHiddenLoss, setRowComment } = useEdits()
   const canEdit = can.edit(levelOf(useAuth().user))
   // 17.12.2026 (решение заказчика): строку можно СКРЫТЬ (ложная потеря — например, неверная привязка) и оставить к ней комментарий.
-  // Скрытые не входят в список и итоги; их видно по «Скрытые (N)» у ресторана, там же — «Вернуть». Комментарий — тот же, что в Проверке цен.
+  // Скрытые уходят в конец списка ресторана серыми и не входят в итоги (и в Excel, и в «Заказ не по матрице» сверху); 👁 — вернуть.
+  // Комментарий — тот же, что в Проверке цен, его можно оставить у любой строки, в т.ч. у скрытой.
   const hidden = edits.hiddenLosses ?? {}
   const [noteFor, setNoteFor] = useState<string | null>(null)
   // окно комментария — поверх страницы (portal, position: fixed) у кнопки: внутри прокручиваемой таблицы оно обрезалось у нижних строк
@@ -116,11 +117,13 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
         placedStarGroups.add(k)
         items.push(...starGroups.get(k)!)
       }
-      // скрытые (17.12.2026, решение заказчика) остаются в таблице на своём месте серыми, но в итоги не входят
+      // скрытые (17.12.2026, решение заказчика) уходят в КОНЕЦ списка ресторана серыми и в итоги не входят —
+      // остальное читается подряд, скрытые видно, долистав вниз
       const counted = items.filter((it) => !it.off)
+      const offItems = items.filter((it) => it.off)
       const fact = counted.reduce((sum, it) => sum + it.fact, 0)
       const plan = counted.reduce((sum, it) => sum + it.plan, 0)
-      return { name: r.name, fact, plan, delta: plan - fact, items, offCount: items.length - counted.length }
+      return { name: r.name, fact, plan, delta: plan - fact, items: [...counted, ...offItems], offCount: offItems.length }
     })
       .filter((r) => r.items.length > 0)
       .sort((a, b) => a.delta - b.delta),
@@ -141,8 +144,10 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
       it.star != null ? `${it.product} ★${it.star}` : it.product, it.supplier, it.pack, it.qty,
       it.planUnit, it.unit, it.plan, it.fact, it.delta, it.priced.join(', '), it.comment ?? '', it.off ? 'нет (скрыта)' : 'да',
     ]
-    // скрытые — на своём месте с «В расчёте: нет», в итоги не входят
-    const ws = XLSX.utils.aoa_to_sheet([title, [], totalsRow, totalsVals, [], head, ...r.items.map(line)])
+    // скрытые — в конце, отдельным заголовком, с «В расчёте: нет»; в итоги не входят
+    const on = r.items.filter((it) => !it.off), off = r.items.filter((it) => it.off)
+    const ws = XLSX.utils.aoa_to_sheet([title, [], totalsRow, totalsVals, [], head, ...on.map(line),
+      ...(off.length ? [[], [`Скрытые — не входят в итоги (${off.length})`], ...off.map(line)] : [])])
     ws['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 40 }, { wch: 12 }]
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, 'Не по матрице')
@@ -151,7 +156,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
     XLSX.writeFile(wb, `ne-po-matrice-${safe(venueLabel(r.name))}-${todayStr}.xlsx`)
   }
   const totals = useMemo(
-    () => perRest.reduce((acc, r) => ({ fact: acc.fact + r.fact, plan: acc.plan + r.plan, delta: acc.delta + r.delta }), { fact: 0, plan: 0, delta: 0 }),
+    () => perRest.reduce((acc, r) => ({ fact: acc.fact + r.fact, plan: acc.plan + r.plan, delta: acc.delta + r.delta, off: acc.off + r.offCount }), { fact: 0, plan: 0, delta: 0, off: 0 }),
     [perRest],
   )
 
@@ -175,7 +180,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
       <div className="grid grid-cols-4 gap-4">
         <StatCard delay={0} label="Позиций проверено" info="Все закупленные позиции за период" value={fmt(s.positions)} accent="brand" icon={<IStore width={16} height={16} />} />
         <StatCard delay={60} label="По матрице" info="Доля позиций, для которых нашлась плановая цена у назначенного поставщика." value={pct(s.matchRate).replace('+', '')} sub={`${fmt(s.matched)} из ${fmt(s.positions)}`} accent="good" icon={<ICheck width={16} height={16} />} />
-        <StatCard delay={120} label="Заказ не по матрице" info="Товар есть в матрице для этой точки, но куплен не у назначенного поставщика." value={fmt(s.wrongSupplierCount)} accent="warn" icon={<IScale width={16} height={16} />} />
+        <StatCard delay={120} label="Заказ не по матрице" info="Товар есть в матрице для этой точки, но куплен не у назначенного поставщика." value={fmt(s.wrongSupplierCount - totals.off)} sub={totals.off > 0 ? `скрыто: ${fmt(totals.off)}` : undefined} accent="warn" icon={<IScale width={16} height={16} />} />
         <StatCard delay={180} label="Нет в матрице" infoAlign="right" info="Товара нет в плановой матрице ни у одного поставщика для этой точки." value={fmt(s.noMatrixCount)} accent="warn" icon={<IScale width={16} height={16} />} />
       </div>
 
@@ -257,7 +262,11 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                           </thead>
                           <tbody>
                             {r.items.map((it, i) => (
-                              <tr key={i} className={`border-t border-ink-700/40 ${it.off ? 'bg-ink-900/40 [&>td:not(:last-child)]:opacity-50 [&>td:not(:last-child)]:grayscale' : ''}`} title={it.off ? 'Скрыта: не входит в итоги' : undefined}>
+                              <Fragment key={i}>
+                              {it.off && !r.items[i - 1]?.off && (
+                                <tr className="border-t-2 border-ink-600"><td colSpan={8} className="bg-ink-900/60 px-2 py-1 text-[11px] font-medium text-fg-500">Скрытые — не входят в итоги ({r.offCount}). Вернуть в расчёт — 👁 в строке</td></tr>
+                              )}
+                              <tr className={`border-t border-ink-700/40 ${it.off ? 'bg-ink-900/40 [&>td:not(:last-child)]:opacity-50 [&>td:not(:last-child)]:grayscale' : ''}`} title={it.off ? 'Скрыта: не входит в итоги' : undefined}>
                                 <td className="max-w-0 px-2 py-1.5 text-fg-200">
                                   <div className="truncate">
                                     {it.off && <span className="mr-1 rounded bg-ink-700 px-1 text-[9px] font-medium uppercase text-fg-400">не в расчёте</span>}
@@ -310,11 +319,11 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                   )}
                                 </td>
                               </tr>
+                              </Fragment>
                             ))}
                           </tbody>
                         </table>
                       </div>
-                      {r.offCount > 0 && <div className="mt-1.5 text-[11px] text-fg-500">Серые строки ({r.offCount}) скрыты — не входят в итоги. Вернуть — 👁 в строке.</div>}
                     </div>
                   )}
                 </div>
