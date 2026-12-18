@@ -81,6 +81,14 @@ for (const org of listOrgs()) {
     }
   } catch (e) { console.error('[links] не удалось записать привязки компаний из матрицы', e) }
 }
+// Отметки строк (цвет, заметка, выбор варианта, скрытие), «потерявшиеся» после повторной загрузки месяца, — на ту же позицию текущей загрузки
+for (const org of listOrgs()) {
+  try {
+    let n = 0
+    for (const { period } of listDatasetPeriods(org.id)) n += editsDb.remapRowMarks(org.id, period, getDataset(org.id, period))
+    if (n) console.log(`[marks] ${org.name}: перенесено отметок строк после повторных загрузок: ${n}`)
+  } catch (e) { console.error('[marks] не удалось перенести отметки строк', e) }
+}
 // Одноразово: ягоды и пюре «в асс» (название одно, ягода — в фасовке) — привязка на каждую такую строку матрицы
 for (const org of listOrgs()) {
   try {
@@ -157,6 +165,9 @@ async function runSync(orgId, trigger, explicitPeriod, city) {
         if (prevDs?.restaurants?.length) built.restaurants = [...prevDs.restaurants.filter((r) => cityOf(r) !== city), ...built.restaurants.filter((r) => cityOf(r) === city)]
       }
       saveDataset(orgId, periodMeta.period, built)
+      // кол-во/сумма позиций могли измениться — переносим цвета/заметки/скрытия со старых ключей строк на ту же позицию
+      try { const n = editsDb.remapRowMarks(orgId, periodMeta.period, built); if (n) console.log(`[marks] ${periodMeta.period}: перенесено отметок строк: ${n}`) }
+      catch (e) { console.error('[marks] не удалось перенести отметки строк', e) }
       positions += (cityFacts ?? facts).length
       loaded.push({ period: periodMeta.period, periodLabel: periodMeta.periodLabel, rows: (cityFacts ?? facts).length, ...(city ? { city } : {}) })
     }

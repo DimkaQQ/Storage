@@ -499,3 +499,40 @@ export function auditFilters(orgId) {
 export function pruneAudit(days = 365) {
   db.prepare('DELETE FROM audit_log WHERE ts < ?').run(new Date(Date.now() - days * 86400_000).toISOString())
 }
+
+// ── Отметки строк после повторной загрузки месяца (18.12.2026) ──
+// Ключ строки Проверки цен (buildRowKey в src/lib/data.ts) = период::ресторан::поставщик::товар::фасовка::КОЛ-ВО::СУММА. Загрузили месяц
+// из iiko заново, а там поправили накладные — у позиции другие кол-во/сумма, ключ другой, и цвет/заметка/выбор варианта/скрытие «висят»
+// на старом ключе (на экране строка белая). Переносим такую отметку на ту же позицию (без кол-ва и суммы) текущей загрузки, если она там
+// ровно одна и у неё нет своей отметки этого вида. Ничего не удаляет. Раньше — только скриптом tools/remap-row-marks.mjs.
+const markNorm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase()
+const markPack = (s) => markNorm(s).replace(/(?<=\d),(?=\d)/g, '.').replace(/\.$/, '')
+const markKeyOf = (period, rest, it) => [period, markNorm(rest), markNorm(it.s), markNorm(it.p), markPack(it.k), it.q, it.m].join('::')
+const markBaseOf = (key) => key.split('::').slice(0, 5).join('::')
+const MARK_TABLES = ['row_colors', 'row_comments', 'ambiguous_choices', 'hidden_losses']
+/** dataset — загрузка периода как в dataset-<период>.json. Возвращает, сколько отметок перенесено. */
+export function remapRowMarks(orgId, period, dataset) {
+  if (!dataset?.restaurants?.length) return 0
+  const keys = new Set(), byBase = new Map()
+  for (const r of dataset.restaurants) for (const it of r.items || []) {
+    if (!(it.m > 0) || !(it.q > 0)) continue
+    const k = markKeyOf(period, r.name, it); keys.add(k)
+    const b = markBaseOf(k); byBase.set(b, [...(byBase.get(b) || []), k])
+  }
+  let moved = 0
+  tx(() => {
+    for (const table of MARK_TABLES) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue
+      const rows = db.prepare(`SELECT key FROM ${table} WHERE org_id=? AND key LIKE ?`).all(orgId, `${period}::%`)
+      const has = new Set(rows.map((r) => r.key))
+      for (const { key } of rows) {
+        if (key.split('::')[0] !== period || keys.has(key)) continue // ключ живой
+        const cand = byBase.get(markBaseOf(key)) || []
+        if (cand.length !== 1 || has.has(cand[0])) continue // позиции нет, их несколько или у новой уже своя отметка
+        db.prepare(`UPDATE ${table} SET key=? WHERE org_id=? AND key=?`).run(cand[0], orgId, key)
+        has.add(cand[0]); moved++
+      }
+    }
+  })
+  return moved
+}

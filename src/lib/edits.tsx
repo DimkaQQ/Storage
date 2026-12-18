@@ -564,6 +564,14 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     }
     return null
   }, [])
+  // После загрузки месяца из iiko сервер переносит цвета/заметки/выбор варианта/скрытия со старых ключей строк (кол-во/сумма
+  // изменились) на те же позиции (remapRowMarks) — берём с сервера только эти отметки, остальные правки (черновики Справочников) не трогаем
+  const reloadMarks = useCallback(async () => {
+    const data = await fetchEdits().catch(() => null)
+    if (!data) return
+    const n = normalize(data)
+    setEdits((e) => ({ ...e, rowColors: n.rowColors, rowComments: n.rowComments, ambiguousChoices: n.ambiguousChoices, hiddenLosses: n.hiddenLosses }))
+  }, [])
   const loadEdits = useCallback(async () => {
     const data = await fetchEdits()
     if (data) {
@@ -740,7 +748,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
       setUpdateProgress(null)
       if (stopped && !cancelled) throw new Error('остановлено: загрузка закупок ещё идёт')
       setUpdateStep('Пересчитываю…')
-      await loadVenues(); await loadPeriods(); await loadData(periodKeyRef.current)
+      await loadVenues(); await loadPeriods(); await reloadMarks(); await loadData(periodKeyRef.current)
       await loadMatching(periodKeyRef.current)
     } catch (e) {
       problems.push(String((e as Error)?.message || e))
@@ -751,12 +759,12 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     }
     if (cancelled) return { ok: false, message: problems.join('; ') }
     return problems.length ? { ok: false, message: 'Обновлено не полностью: ' + problems.join('; ') } : { ok: true, message: (city ? `${city}: закупки из iiko обновлены` : 'Закупки из iiko обновлены') }
-  }, [loadData, loadMatching, loadPeriods, loadVenues, pollUntilSyncDone, bumpData])
+  }, [loadData, loadMatching, loadPeriods, loadVenues, reloadMarks, pollUntilSyncDone, bumpData])
 
   const reloadData = useCallback(async () => {
-    try { await loadVenues(); await loadPeriods(); await loadData(periodKeyRef.current); await loadMatching(periodKeyRef.current) } catch { /* сеть моргнула — данные обновятся при следующем действии */ }
+    try { await loadVenues(); await loadPeriods(); await reloadMarks(); await loadData(periodKeyRef.current); await loadMatching(periodKeyRef.current) } catch { /* сеть моргнула — данные обновятся при следующем действии */ }
     bumpData()
-  }, [loadData, loadMatching, loadPeriods, loadVenues, bumpData])
+  }, [loadData, loadMatching, loadPeriods, loadVenues, reloadMarks, bumpData])
 
   // Матрица версионирована по периодам так же, как факты — цены реально
   // отличаются месяц к месяцу, так что план всегда должен браться из
