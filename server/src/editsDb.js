@@ -513,6 +513,9 @@ const MARK_TABLES = ['row_colors', 'row_comments', 'ambiguous_choices', 'hidden_
 /** dataset — загрузка периода как в dataset-<период>.json. Возвращает, сколько отметок перенесено. */
 export function remapRowMarks(orgId, period, dataset) {
   if (!dataset?.restaurants?.length) return 0
+  // только месяцы: старые загрузки «с … по …» экран собирает из более свежих месяцев (composeRange), их ключи с файлом отрезка не
+  // совпадают — перенос по такому файлу увёл бы видимые отметки на строки, которых на экране нет
+  if (!/^\d{4}-\d{2}$/.test(period)) return 0
   const keys = new Set(), byBase = new Map()
   for (const r of dataset.restaurants) for (const it of r.items || []) {
     if (!(it.m > 0) || !(it.q > 0)) continue

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PieChart, Pie, ResponsiveContainer, Tooltip, Cell } from 'recharts'
 import { Row, summarize, byRestaurant, fmt, money, signedMoney, pct, norm, unitsLookIncomparable, STATUS_META, Status } from '../lib/data'
@@ -35,11 +35,13 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
   // Комментарий — тот же, что в Проверке цен, его можно оставить у любой строки, в т.ч. у скрытой.
   const hidden = edits.hiddenLosses ?? {}
   const [noteFor, setNoteFor] = useState<string | null>(null)
+  const notePopRef = useRef<HTMLDivElement | null>(null)
   // окно комментария — поверх страницы (portal, position: fixed) у кнопки: внутри прокручиваемой таблицы оно обрезалось у нижних строк
   const [noteAt, setNoteAt] = useState<{ top: number; left: number } | null>(null)
   useEffect(() => {
     if (!noteFor) return
-    const close = () => setNoteFor(null) // прокрутили — окно уехало бы от строки, закрываем
+    // прокрутили страницу/таблицу — окно уехало бы от строки, закрываем; прокрутка внутри самого окна (длинный текст) — не в счёт
+    const close = (e: Event) => { if (e.target instanceof Node && notePopRef.current?.contains(e.target)) return; setNoteFor(null) }
     window.addEventListener('scroll', close, true); window.addEventListener('resize', close)
     return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close) }
   }, [noteFor])
@@ -306,7 +308,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                                     </span>
                                   )}
                                   {canEdit && noteFor === it.rowKey && noteAt && createPortal(
-                                    <div style={{ position: 'fixed', top: noteAt.top, left: noteAt.left }} className="z-50 w-64 rounded-xl border border-ink-600 bg-ink-800 p-3 text-left shadow-card">
+                                    <div ref={notePopRef} style={{ position: 'fixed', top: noteAt.top, left: noteAt.left }} className="z-50 w-64 rounded-xl border border-ink-600 bg-ink-800 p-3 text-left shadow-card">
                                       <div className="mb-2 flex items-center justify-between">
                                         <span className="text-xs font-medium text-fg-300">Комментарий к строке</span>
                                         <button onClick={() => setNoteFor(null)} className="text-fg-500 hover:text-fg-300"><IClose width={14} height={14} /></button>
