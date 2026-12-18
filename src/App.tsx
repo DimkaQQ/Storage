@@ -69,7 +69,7 @@ export default function App() {
   })
   // Город — только в Проверке цен: сужает и список точек, и таблицу (город точки — Справочники → Точки)
   const [cityPricecheck, setCityPricecheck] = useState<string | null>(null)
-  const { rows: allRows, period, periodKey, periods, setPeriod, matrixPick, restaurants, matchingIsStale, matrixPriceLabel, saveError, datasetPartial, setAllPeriods, catalogChanges, allPeriodsMode } = useEdits()
+  const { rows: allRows, period, periodKey, periods, setPeriod, matrixPick, restaurants, matchingIsStale, matrixPriceLabel, saveError, dismissSaveError, failedMarksText, retryFailedMarks, dismissFailedMarks, datasetPartial, setAllPeriods, catalogChanges, allPeriodsMode } = useEdits()
   // Справочники — база названий и привязок: месяц там ни при чём. Пока открыта эта страница, весь набор данных — закупки ВСЕХ загруженных
   // месяцев и обоих городов; уходим со страницы — возвращается открытый месяц. (Страницы остаются смонтированными, поэтому следим за page.)
   useEffect(() => { setAllPeriods(page === 'data') }, [page, setAllPeriods])
@@ -196,9 +196,17 @@ export default function App() {
                 {(datasetPartial.noDayItems ?? 0) > 0 && <>Ещё {datasetPartial.noDayItems} позиций (ассортименты и позиции, где iiko не дал раскладку по дням) в выбранные даты не входят.</>}
               </div>
             )}
+            {failedMarksText && (
+              <div className="flex items-center justify-center gap-3 border-b border-bad/30 bg-bad/15 px-8 py-2 text-center text-xs font-semibold text-bad">
+                <span>{failedMarksText.text}</span>
+                {failedMarksText.canRetry && <button onClick={retryFailedMarks} className="shrink-0 rounded-md bg-bad px-2.5 py-1 text-white hover:opacity-90">Повторить</button>}
+                <button onClick={dismissFailedMarks} className="shrink-0 rounded px-1.5 text-bad/80 hover:bg-bad/20 hover:text-bad" title="Закрыть (отметки останутся несохранёнными)">✕</button>
+              </div>
+            )}
             {saveError && (
-              <div className="border-b border-bad/30 bg-bad/10 px-8 py-1.5 text-center text-[11px] font-medium text-bad">
-                {saveError}
+              <div className="flex items-center justify-center gap-3 border-b border-bad/30 bg-bad/15 px-8 py-2 text-center text-xs font-semibold text-bad">
+                <span>{saveError}</span>
+                <button onClick={dismissSaveError} className="rounded px-1.5 text-bad/80 hover:bg-bad/20 hover:text-bad" title="Закрыть">✕</button>
               </div>
             )}
             {/* Всегда одна строка: заголовок слева (подпись обрезается многоточием, целиком — в подсказке), кнопки справа не переносятся.

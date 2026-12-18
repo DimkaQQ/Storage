@@ -108,10 +108,14 @@ export async function saveEdits(e: unknown): Promise<boolean> {
  * editing different things at the same time never clobber each other.
  */
 export async function applyEditOp(type: string, payload: Record<string, unknown> = {}): Promise<boolean> {
+  return (await applyEditOpStatus(type, payload)) === 200
+}
+/** То же, но с кодом ответа (0 — сеть не ответила). Без автоповтора: повтор с задержкой мог бы перезаписать более новую правку. */
+export async function applyEditOpStatus(type: string, payload: Record<string, unknown> = {}): Promise<number> {
   try {
     const r = await fetch('/api/edits/op', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ type, ...payload }) })
-    return r.ok
-  } catch { return false }
+    return r.ok ? 200 : r.status
+  } catch { return 0 }
 }
 
 export async function testConnection(s: Partial<IikoSettings>): Promise<{ ok: boolean; message: string }> {

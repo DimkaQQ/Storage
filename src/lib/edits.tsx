@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
 import { MATRIX_SNAPSHOTS } from './features'
 import { BUNDLED, BUNDLED_PERIODS, bundledDataset, MatchingTable, Edits, EMPTY_EDITS, Parsed, Row, RowColor, BaseRow, SupplierAgg, ProductAgg, VenueMeta, VenuePatch, PackAlias, ProductLink, SupplierLink, AmbiguousVariant, EMPTY_MATCHING, computeRows, parseDataset, applyVenueOverrides, setRestaurantScope } from './data'
-import { fetchDataset, fetchDatasetAll, fetchPeriods, fetchStatus, fetchEdits, saveEdits, applyEditOp, triggerSync, fetchVenues, enableVenue, disableVenue, fetchMatching, setManualLinks, fetchMatchingAll, Venues, SyncStatus, PeriodMeta } from './api'
+import { fetchDataset, fetchDatasetAll, fetchPeriods, fetchStatus, fetchEdits, saveEdits, applyEditOp, applyEditOpStatus, triggerSync, fetchVenues, enableVenue, disableVenue, fetchMatching, setManualLinks, fetchMatchingAll, Venues, SyncStatus, PeriodMeta } from './api'
 
 const KEY = 'pricecheck-edits-v2'
 
@@ -326,6 +326,10 @@ interface Ctx {
   canUndo: boolean
   // не null — последняя правка не подтвердилась сервером (см. reportOpResult)
   saveError: string | null
+  dismissSaveError: () => void
+  failedMarksText: { text: string; canRetry: boolean } | null
+  retryFailedMarks: () => void
+  dismissFailedMarks: () => void
   // Справочники — ручное сохранение (см. CatalogFields выше): true, пока
   // есть локальные правки компаний/точек/привязок, ещё не отправленные на
   // сервер. saveCatalog шлёт их все разом и возвращает, подтвердил ли
@@ -389,6 +393,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   const reportOpResult = useCallback((ok: boolean) => {
     setSaveError(ok ? null : 'Не удалось сохранить изменение на сервере — проверьте соединение. Локально оно применилось, но может потеряться на другом устройстве.')
   }, [])
+  const dismissSaveError = useCallback(() => setSaveError(null), [])
 
   // Every mutation goes through here instead of setEdits directly, so each
   // committed change (not every keystroke — inputs only call onCommit on
@@ -404,14 +409,89 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  // Отметки строк (цвет, заметка, скрытие, выбор варианта), не дошедшие до сервера (18.12.2026: моргнула сеть / истёк вход — цвет был
+  // виден на экране, а после перезагрузки «пропадал»; общая плашка ошибки снималась следующей удачной правкой). На экране отметка
+  // остаётся как есть, а id попадает в failedMarks — плашка с «Повторить» висит, пока её не отправят успешно (повтор шлёт ТЕКУЩЕЕ значение).
+  type MarkField = 'rowColors' | 'rowComments' | 'hiddenLosses' | 'ambiguousChoices'
+  const MARK_OPS: Record<MarkField, string> = { rowColors: 'setRowColor', rowComments: 'setRowComment', hiddenLosses: 'setHiddenLoss', ambiguousChoices: 'setAmbiguousChoice' }
+  const [failedMarks, setFailedMarks] = useState<Record<string, { field: MarkField; key: string; reason: string; expired?: boolean }>>({})
+  const markSeq = useRef<Record<string, number>>({})
+  const markPending = useRef<Record<string, number>>({}) // id → сколько запросов этой отметки ещё в пути
+  const markTick = useRef(0) // счётчик событий отметок (отправка и ответ) — reloadMarks не затирает то, что менялось, пока он шёл
+  const markTouched = useRef<Record<string, number>>({})
+  const failedMarksRef = useRef(failedMarks)
+  failedMarksRef.current = failedMarks
+  const editsNow = useRef(edits)
+  editsNow.current = edits
+  const sendMark = useCallback((field: MarkField, key: string, value: unknown) => {
+    const id = `${field}\u0001${key}`
+    const seq = (markSeq.current[id] ?? 0) + 1
+    markSeq.current[id] = seq
+    const payload = { key, value: field === 'hiddenLosses' ? value === true : (value ?? null) }
+    markPending.current[id] = (markPending.current[id] ?? 0) + 1
+    markTouched.current[id] = ++markTick.current
+    return applyEditOpStatus(MARK_OPS[field], payload).then((status) => {
+      markTouched.current[id] = ++markTick.current
+      markPending.current[id] -= 1
+      if (markPending.current[id] <= 0) delete markPending.current[id]
+      if (markSeq.current[id] !== seq) return status === 200 // пока шёл запрос, отметку поменяли ещё раз — решает более новый запрос
+      setFailedMarks((m) => {
+        if (status === 200) { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n }
+        return { ...m, [id]: { field, key, expired: status === 401 || status === 403, reason: status === 401 ? 'вход истёк' : status === 403 ? 'нет прав' : status === 0 ? 'нет связи с сервером' : `ошибка сервера ${status}` } }
+      })
+      return status === 200
+    })
+  }, [])
+  const commitMark = useCallback((field: MarkField, key: string, value: unknown) => {
+    updateEdits((e) => {
+      const map = { ...((e[field] ?? {}) as Record<string, unknown>) }
+      if (value === null || value === undefined || value === '' || value === false) delete map[key]
+      else map[key] = value
+      return { ...e, [field]: map }
+    })
+    void sendMark(field, key, value)
+  }, [updateEdits, sendMark])
+  const retryFailedMarks = useCallback(() => {
+    for (const { field, key } of Object.values(failedMarks)) void sendMark(field, key, ((editsNow.current[field] ?? {}) as Record<string, unknown>)[key] ?? null)
+  }, [failedMarks, sendMark])
+  // «Закрыть» — человек понял и записал/отметит сам: плашка и предупреждение при закрытии вкладки убираются
+  const dismissFailedMarks = useCallback(() => setFailedMarks({}), [])
+  const failedMarksCount = Object.keys(failedMarks).length
+  useEffect(() => {
+    if (!failedMarksCount) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [failedMarksCount])
+  const failedMarksText = useMemo(() => {
+    const list = Object.values(failedMarks)
+    if (!list.length) return null
+    const label = (f: MarkField) => f === 'rowColors' ? 'цвет' : f === 'rowComments' ? 'заметка' : f === 'hiddenLosses' ? 'скрытие' : 'выбор варианта'
+    const expired = list.some((x) => x.expired)
+    const items = (expired ? list : list.slice(0, 3)).map((x) => { const p = x.key.split('::'); return `${label(x.field)}: ${p[1] ?? ''} · ${p[3] ?? ''}` })
+    // вход истёк: «Повторить» с тем же входом не поможет, а повторный вход сбрасывает несохранённое — показываем ВСЕ строки, чтобы их записать
+    return { text: `Не сохранено на сервере (${expired ? `${list.find((x) => x.expired)!.reason}: запишите эти строки, войдите заново и отметьте их ещё раз` : list[0].reason}): ${items.join('; ')}${!expired && list.length > 3 ? ` и ещё ${list.length - 3}` : ''}. На экране видно, но после перезагрузки пропадёт.`, canRetry: !expired }
+  }, [failedMarks])
+
   const undo = useCallback(() => {
     const hist = history.current
     if (hist.length === 0) return
     const prev = hist[hist.length - 1]
     history.current = hist.slice(0, -1)
     setCanUndo(history.current.length > 0)
-    setEdits((current) => { syncUndoToServer(current, prev).then(reportOpResult); return prev })
-  }, [reportOpResult])
+    setEdits((current) => {
+      // отметки строк — через sendMark (учёт несохранённых и плашка «Повторить»), остальное — как раньше
+      const markFields: MarkField[] = ['rowColors', 'rowComments', 'hiddenLosses', 'ambiguousChoices']
+      const rest = { ...prev }
+      for (const f of markFields) {
+        const cur = (current[f] ?? {}) as Record<string, unknown>, tgt = (prev[f] ?? {}) as Record<string, unknown>
+        for (const k of diffKeys(cur as any, tgt as any)) void sendMark(f, k, tgt[k] ?? null)
+        ;(rest as any)[f] = current[f]
+      }
+      syncUndoToServer(current, rest).then(reportOpResult)
+      return prev
+    })
+  }, [reportOpResult, sendMark])
 
   useEffect(() => {
     try { localStorage.setItem(KEY, JSON.stringify(edits)) } catch { /* ignore quota */ }
@@ -567,10 +647,28 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // После загрузки месяца из iiko сервер переносит цвета/заметки/выбор варианта/скрытия со старых ключей строк (кол-во/сумма
   // изменились) на те же позиции (remapRowMarks) — берём с сервера только эти отметки, остальные правки (черновики Справочников) не трогаем
   const reloadMarks = useCallback(async () => {
+    const tickAtStart = markTick.current
+    const pendingAtStart = Object.keys(markPending.current)
     const data = await fetchEdits().catch(() => null)
     if (!data) return
     const n = normalize(data)
-    setEdits((e) => ({ ...e, rowColors: n.rowColors, rowComments: n.rowComments, ambiguousChoices: n.ambiguousChoices, hiddenLosses: n.hiddenLosses }))
+    // отметки, которые ещё не дошли до сервера (запрос в пути или не сохранился — failedMarks), оставляем как на экране
+    // + отметки, которые меняли, пока шёл этот запрос (ответ мог прийти со старым состоянием сервера)
+    const keep = new Set([...pendingAtStart, ...Object.keys(markPending.current), ...Object.keys(failedMarksRef.current),
+      ...Object.keys(markTouched.current).filter((id) => markTouched.current[id] > tickAtStart)])
+    setEdits((e) => {
+      const merged = (f: 'rowColors' | 'rowComments' | 'hiddenLosses' | 'ambiguousChoices') => {
+        const map = { ...((n[f] ?? {}) as Record<string, unknown>) }
+        const local = (e[f] ?? {}) as Record<string, unknown>
+        for (const id of keep) {
+          const [field, key] = id.split('\u0001')
+          if (field !== f) continue
+          if (key in local) map[key] = local[key]; else delete map[key]
+        }
+        return map as any
+      }
+      return { ...e, rowColors: merged('rowColors'), rowComments: merged('rowComments'), ambiguousChoices: merged('ambiguousChoices'), hiddenLosses: merged('hiddenLosses') }
+    })
   }, [])
   const loadEdits = useCallback(async () => {
     const data = await fetchEdits()
@@ -922,41 +1020,17 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // Свой комментарий/цвет строки (Проверка цен) — key = buildRowKey(...) из
   // lib/data.ts, не Row.id (тот меняется от парсинга к парсингу).
   const setRowComment = useCallback((key: string, value: string | null) => {
-    updateEdits((e) => {
-      const next = { ...e.rowComments }
-      if (value === null || value === '') delete next[key]
-      else next[key] = value
-      return { ...e, rowComments: next }
-    })
-    applyEditOp('setRowComment', { key, value }).then(reportOpResult)
-  }, [updateEdits, reportOpResult])
+    commitMark('rowComments', key, value || null)
+  }, [commitMark])
   const setRowColor = useCallback((key: string, value: RowColor | null) => {
-    updateEdits((e) => {
-      const next = { ...e.rowColors }
-      if (value === null) delete next[key]
-      else next[key] = value
-      return { ...e, rowColors: next }
-    })
-    applyEditOp('setRowColor', { key, value }).then(reportOpResult)
-  }, [updateEdits, reportOpResult])
+    commitMark('rowColors', key, value)
+  }, [commitMark])
   const setHiddenLoss = useCallback((key: string, hidden: boolean) => {
-    updateEdits((e) => {
-      const next = { ...(e.hiddenLosses ?? {}) }
-      if (hidden) next[key] = true
-      else delete next[key]
-      return { ...e, hiddenLosses: next }
-    })
-    applyEditOp('setHiddenLoss', { key, value: hidden }).then(reportOpResult)
-  }, [updateEdits, reportOpResult])
+    commitMark('hiddenLosses', key, hidden ? true : null)
+  }, [commitMark])
   const setAmbiguousChoice = useCallback((key: string, value: AmbiguousVariant | null) => {
-    updateEdits((e) => {
-      const next = { ...e.ambiguousChoices }
-      if (value === null) delete next[key]
-      else next[key] = value
-      return { ...e, ambiguousChoices: next }
-    })
-    applyEditOp('setAmbiguousChoice', { key, value }).then(reportOpResult)
-  }, [updateEdits, reportOpResult])
+    commitMark('ambiguousChoices', key, value)
+  }, [commitMark])
 
   const reset = useCallback(() => {
     updateEdits(() => EMPTY_EDITS)
@@ -1016,7 +1090,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     venueLabel,
     acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setHiddenLoss, setAmbiguousChoice,
     reset, replaceAll, undo, canUndo,
-    saveError,
+    saveError, dismissSaveError, failedMarksText, retryFailedMarks, dismissFailedMarks,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,
   }
   return <EditsContext.Provider value={value}>{children}</EditsContext.Provider>
