@@ -28,7 +28,7 @@ interface WrongSupplierItem {
 }
 
 export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: string) => void }) {
-  const { venueLabel, edits, setHiddenLoss, setRowComment } = useEdits()
+  const { venueLabel, edits, setHiddenLoss, setRowComment, keepNoteDraft, rows: allRows, periodKey, allPeriodsMode } = useEdits()
   const canEdit = can.edit(levelOf(useAuth().user))
   // 17.12.2026 (решение заказчика): строку можно СКРЫТЬ (ложная потеря — например, неверная привязка) и оставить к ней комментарий.
   // Скрытые уходят в конец списка ресторана серыми и не входят в итоги (и в Excel, и в «Заказ не по матрице» сверху); 👁 — вернуть.
@@ -46,6 +46,15 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
     return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close) }
   }, [noteFor])
   const [draft, setDraft] = useState('')
+  // строка окна комментария пропала из данных месяца (перечитали) — окно закрываем, набранный несохранённый текст — в жёлтую плашку
+  const noteOrig = useRef<{ key: string; text: string; period: string } | null>(null)
+  useEffect(() => { noteOrig.current = noteFor ? { key: noteFor, text: edits.rowComments[noteFor] ?? '', period: periodKey } : null }, [noteFor])  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const o = noteOrig.current
+    if (!noteFor || !o || o.period !== periodKey || allPeriodsMode || !allRows.length || allRows.some((r) => r.rowKey === noteFor)) return
+    if (draft.trim() && draft.trim() !== o.text.trim()) keepNoteDraft(noteFor, draft)
+    setNoteFor(null)
+  }, [allRows])  // eslint-disable-line react-hooks/exhaustive-deps
   const s = useMemo(() => summarize(rows), [rows])
   const [expanded, setExpanded] = useState<string | null>(null)
 

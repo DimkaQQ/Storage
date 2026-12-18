@@ -45,11 +45,13 @@ let moved = 0, lost = 0
 const lostBy = new Map()
 for (const [table, what] of TABLES) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue // в старой базе таблицы может не быть
-  const rows = db.prepare(`SELECT org_id, key FROM ${table}`).all()
+  // свежие записи первыми: у позиции может быть несколько старых ключей — переносим последний
+  const rows = db.prepare(`SELECT org_id, key FROM ${table} ORDER BY ${db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === 'ts') ? 'ts DESC, ' : ''}rowid DESC`).all()
   const has = new Set(rows.map((r) => `${r.org_id}\u0001${r.key}`))
   for (const { org_id: org, key } of rows) {
     if (key.startsWith('np::')) continue // «Не закупали» — ключ по матрице, от загрузки не зависит
     const period = key.split('::')[0]
+    if (!/^\d{4}-\d{2}$/.test(period)) continue // только месяцы: отрезки «с … по …» экран собирает из месяцев
     const ds = load(org, period)
     if (!ds || ds.keys.has(key)) continue // загрузки нет или ключ и так живой
     const cand = ds.byBase.get(baseOf(key)) || []

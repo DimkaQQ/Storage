@@ -12,6 +12,7 @@ import {
   getEnabledRestaurants, enableRestaurant, disableRestaurant, discoverRestaurants,
   getMatrix, saveMatrix, unionAllMatrices, snapshotMeta, getCatalog, saveCatalog, getMatrixSnapshot, saveMatrixSnapshot, listMatrixSnapshots, deleteMatrixSnapshot, saveMatrixTabSnapshot, getMatrixTabSnapshot, listMatrixTabSnapshots, deleteMatrixTabSnapshot, resolveMatrixFor, exportOrgData, resetOrgData, freezePastMonthsOnce,
   restoreUsersFromBackup, iikoLocked, iikoLockValues,
+  datasetMtime,
 } from './store.js'
 import * as editsDb from './editsDb.js'
 import { audit, auditUser, auditEdit, auditFailedLogin, CAT } from './audit.js'
@@ -1132,6 +1133,8 @@ app.post('/api/org-data/restore', requireAuth, requireDeveloper, express.raw({ t
       saveSettings(orgId, next)
     }
     if (edits) editsDb.replaceAllEdits(orgId, edits)
+    // отметки строк из копии могут лежать на ключах прежних загрузок — сразу переносим на нынешние строки (иначе ждали бы перезапуска)
+    if (edits) remapAllMarks(orgId)
     // пользователи из копии: добавляются недостающие, существующие и пароли входа не трогаются
     const usersAdded = backupUsers ? restoreUsersFromBackup(orgId, srcOrg, backupUsers) : 0
     const written = plan.length + (savedSettings ? 1 : 0)
@@ -1157,10 +1160,44 @@ app.get('/api/edits', requireAuth, (req, res) => res.json(editsDb.getEditsForOrg
 // переименования/комментарии/цвета, которые накопили все остальные.
 app.put('/api/edits', requireAuth, requireAdmin, (req, res) => {
   editsDb.replaceAllEdits(req.auth.orgId, req.body || {})
+  remapAllMarks(req.auth.orgId)
   audit(req, CAT.EDITS, 'Импортировал правки целиком', 'заменены все правки организации')
   res.json({ ok: true })
 })
 
+// Отметки строк (цвет, заметка, скрытие, выбор варианта) со страницы, открытой ДО повторной загрузки месяца, приходят со старым ключом
+// (кол-во/сумма с тех пор другие). Угадывать, на какую нынешнюю строку их положить, сервер НЕ пытается (ревью 18.12.2026: угадывание
+// затирало чужие отметки и склеивало разные строки) — отвечает 409 «данные обновились», страница перечитывает данные и просит отметить ещё раз.
+const markIdxCache = new Map()
+function markIndexFor(orgId, period) {
+  if (!/^\d{4}-\d{2}$/.test(period)) return null
+  const mtime = datasetMtime(orgId, period)
+  if (!mtime) return null
+  const id = `${orgId}\u0001${period}`
+  let c = markIdxCache.get(id)
+  if (!c || c.mtime !== mtime) { c = { mtime, index: editsDb.markIndexOf(period, getDataset(orgId, period)) }; markIdxCache.set(id, c) }
+  return c.index
+}
+const MARK_OPS = { setRowColor: 'row_colors', setRowComment: 'row_comments', setHiddenLoss: 'hidden_losses', setAmbiguousChoice: 'ambiguous_choices' }
+// пустая или нечитаемая загрузка (0 строк) — ничего не считаем устаревшим, иначе за этот месяц нельзя было бы отметить ни одну строку
+const isDeadMarkKey = (orgId, key) => { const idx = markIndexFor(orgId, String(key || '').split('::')[0]); return !!idx && idx.keys.size > 0 && !idx.keys.has(String(key)) }
+// сняли отметку с живой строки — убираем её копии на ключах прежних загрузок той же позиции (иначе перенос вернул бы её); только если
+// позиция в загрузке одна (иначе копии могли принадлежать другой строке)
+// was — снятое значение: если строк у позиции несколько, убираем только копии с ТЕМ ЖЕ значением (остальные могли быть у другой строки)
+function clearedMark(table, orgId, key, was) {
+  const idx = markIndexFor(orgId, String(key || '').split('::')[0])
+  if (!idx || !idx.keys.has(key)) return
+  const single = (idx.byBase.get(editsDb.markBaseOf(key)) || []).length === 1
+  if (!single && was == null) return
+  editsDb.clearOldMarkCopies(table, orgId, key, idx.keys, single ? null : was)
+}
+// уборка копий — вспомогательная: её сбой не должен превращать уже записанную отметку в «не сохранено»
+const safeCleared = (...args) => { try { clearedMark(...args) } catch (e) { console.error('[marks] не удалось убрать старые копии отметки', e) } }
+const wasOf = (type, was) => was == null ? null : type === 'setAmbiguousChoice' ? `${Number(was?.price)}|${was?.label ?? ''}` : type === 'setHiddenLoss' ? '1' : type === 'setRowComment' ? String(was).trim() : String(was)
+function remapAllMarks(orgId) {
+  try { for (const { period } of listDatasetPeriods(orgId)) editsDb.remapRowMarks(orgId, period, getDataset(orgId, period)) }
+  catch (e) { console.error('[marks] не удалось перенести отметки строк', e) }
+}
 const EDIT_OPS = {
   renameProduct: (orgId, { original, name }) => editsDb.renameProduct(orgId, original, name),
   renameSupplier: (orgId, { original, name }) => editsDb.renameSupplier(orgId, original, name),
@@ -1176,10 +1213,10 @@ const EDIT_OPS = {
   setProductLinks: (orgId, { items }) => editsDb.setProductLinks(orgId, items),
   setSupplierLinks: (orgId, { items }) => editsDb.setSupplierLinks(orgId, items),
   setPlanOverride: (orgId, { key, value }) => editsDb.setPlanOverride(orgId, key, value),
-  setRowComment: (orgId, { key, value }) => editsDb.setRowComment(orgId, key, value),
-  setRowColor: (orgId, { key, value }) => editsDb.setRowColor(orgId, key, value),
-  setHiddenLoss: (orgId, { key, value }) => editsDb.setHiddenLoss(orgId, key, value),
-  setAmbiguousChoice: (orgId, { key, value }) => editsDb.setAmbiguousChoice(orgId, key, value),
+  setRowComment: (orgId, { key, value, was }) => { editsDb.setRowComment(orgId, key, value); if (!String(value ?? '').trim()) safeCleared('row_comments', orgId, key, wasOf('setRowComment', was)) },
+  setRowColor: (orgId, { key, value, was }) => { editsDb.setRowColor(orgId, key, value); if (value == null) safeCleared('row_colors', orgId, key, wasOf('setRowColor', was)) },
+  setHiddenLoss: (orgId, { key, value, was }) => { editsDb.setHiddenLoss(orgId, key, value); if (value !== true) safeCleared('hidden_losses', orgId, key, wasOf('setHiddenLoss', was)) },
+  setAmbiguousChoice: (orgId, { key, value, was }) => { editsDb.setAmbiguousChoice(orgId, key, value); if (value == null) safeCleared('ambiguous_choices', orgId, key, wasOf('setAmbiguousChoice', was)) },
   reset: (orgId) => editsDb.resetEdits(orgId),
 }
 
@@ -1197,6 +1234,24 @@ app.post('/api/edits/op', requireAuth, requireLevel(5), (req, res) => {
   // (requireLevel(5) на роуте); роль 4 только смотрит, роль 2 «Проверки цен» и «Справочников» не видит.
   if (type === 'reset' && !(req.auth.level >= 6)) {
     return res.status(403).json({ ok: false, message: 'Только для роли 6' })
+  }
+  // отметка на строку, которой в загрузке месяца уже нет (страница открыта до перезагрузки месяца) — не пишем, страница перечитает данные
+  if (MARK_OPS[type] && isDeadMarkKey(req.auth.orgId, payload.key)) {
+    // СНЯТИЕ отметки со старой страницы, когда старая запись ещё лежит и это та самая отметка (was), — снимаем её. Если отметку уже
+    // перенесли на нынешнюю строку, сервер её там НЕ снимает (не может доказать, что это та же, а не чужая) — 409, человек снимет на
+    // перечитанной странице
+    const removing = (type === 'setHiddenLoss' && payload.value !== true) || (type === 'setRowComment' && !String(payload.value ?? '').trim()) || ((type === 'setRowColor' || type === 'setAmbiguousChoice') && payload.value == null)
+    const table = MARK_OPS[type], orgId = req.auth.orgId
+    if (payload.was !== undefined && payload.was !== null) {
+      const was = type === 'setAmbiguousChoice' ? `${Number(payload.was?.price)}|${payload.was?.label ?? ''}` : type === 'setHiddenLoss' ? '1' : type === 'setRowComment' ? String(payload.was).trim() : String(payload.was)
+      const deadVal = editsDb.markValue(table, orgId, String(payload.key))
+      // старая запись ещё лежит и это та самая отметка: её СНЯТИЕ — снимаем (200); изменение не пишем — 409, ставят на перечитанной странице
+      if (removing && deadVal != null && deadVal === was) {
+        try { apply(orgId, { key: payload.key, value: null }); auditEdit(req, type, payload); return res.json({ ok: true }) }
+        catch (err) { return res.status(500).json({ ok: false, message: String(err?.message || err) }) }
+      }
+    }
+    return res.status(409).json({ ok: false, stale: true, message: 'Данные месяца обновились — строка изменилась. Обновите страницу и отметьте ещё раз.' })
   }
   try {
     apply(req.auth.orgId, payload)

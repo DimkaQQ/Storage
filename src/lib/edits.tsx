@@ -327,9 +327,12 @@ interface Ctx {
   // не null — последняя правка не подтвердилась сервером (см. reportOpResult)
   saveError: string | null
   dismissSaveError: () => void
+  keepNoteDraft: (rowKey: string, text: string) => void
   failedMarksText: { text: string; canRetry: boolean } | null
   retryFailedMarks: () => void
   dismissFailedMarks: () => void
+  staleMarksText: string | null
+  dismissStaleMarks: () => void
   // Справочники — ручное сохранение (см. CatalogFields выше): true, пока
   // есть локальные правки компаний/точек/привязок, ещё не отправленные на
   // сервер. saveCatalog шлёт их все разом и возвращает, подтвердил ли
@@ -414,8 +417,13 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // остаётся как есть, а id попадает в failedMarks — плашка с «Повторить» висит, пока её не отправят успешно (повтор шлёт ТЕКУЩЕЕ значение).
   type MarkField = 'rowColors' | 'rowComments' | 'hiddenLosses' | 'ambiguousChoices'
   const MARK_OPS: Record<MarkField, string> = { rowColors: 'setRowColor', rowComments: 'setRowComment', hiddenLosses: 'setHiddenLoss', ambiguousChoices: 'setAmbiguousChoice' }
-  const [failedMarks, setFailedMarks] = useState<Record<string, { field: MarkField; key: string; reason: string; expired?: boolean }>>({})
+  // строки, отметки которых сервер отклонил как устаревшие (409): копятся, пока человек не закроет плашку ✕ (её не снимают другие правки)
+  const [staleMarks, setStaleMarks] = useState<string[]>([])
+  const dismissStaleMarks = useCallback(() => setStaleMarks([]), [])
+  const staleMarksText = staleMarks.length ? `Данные месяца обновились, строки перечитаны — проверьте эти строки и отметьте (или снимите отметку) ещё раз: ${staleMarks.slice(0, 5).join('; ')}${staleMarks.length > 5 ? ` и ещё ${staleMarks.length - 5}` : ''}.` : null
+  const [failedMarks, setFailedMarks] = useState<Record<string, { field: MarkField; key: string; reason: string; expired?: boolean; was?: unknown }>>({})
   const markSeq = useRef<Record<string, number>>({})
+  const reloadDataRef = useRef<() => Promise<void>>(async () => {})
   const markPending = useRef<Record<string, number>>({}) // id → сколько запросов этой отметки ещё в пути
   const markTick = useRef(0) // счётчик событий отметок (отправка и ответ) — reloadMarks не затирает то, что менялось, пока он шёл
   const markTouched = useRef<Record<string, number>>({})
@@ -423,11 +431,13 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   failedMarksRef.current = failedMarks
   const editsNow = useRef(edits)
   editsNow.current = edits
-  const sendMark = useCallback((field: MarkField, key: string, value: unknown) => {
+  // was — что было на экране до снятия отметки: со страницы, открытой до перезагрузки месяца, сервер снимет ту же отметку с нынешней строки
+  const sendMark = useCallback((field: MarkField, key: string, value: unknown, was?: unknown) => {
     const id = `${field}\u0001${key}`
     const seq = (markSeq.current[id] ?? 0) + 1
     markSeq.current[id] = seq
-    const payload = { key, value: field === 'hiddenLosses' ? value === true : (value ?? null) }
+    const payload: Record<string, unknown> = { key, value: field === 'hiddenLosses' ? value === true : (value ?? null) }
+    if (was !== undefined && was !== null) payload.was = was
     markPending.current[id] = (markPending.current[id] ?? 0) + 1
     markTouched.current[id] = ++markTick.current
     return applyEditOpStatus(MARK_OPS[field], payload).then((status) => {
@@ -435,24 +445,45 @@ export function EditsProvider({ children }: { children: ReactNode }) {
       markPending.current[id] -= 1
       if (markPending.current[id] <= 0) delete markPending.current[id]
       if (markSeq.current[id] !== seq) return status === 200 // пока шёл запрос, отметку поменяли ещё раз — решает более новый запрос
+      if (status === 409) {
+        // данные месяца обновились, строки этой отметки в загрузке уже нет: в список несохранённых не кладём (у новой строки другой ключ),
+        // отметку на устаревшей строке сразу убираем с экрана (чтобы не казалось, что она сохранилась), перечитываем данные и копим строку
+        // в жёлтую плашку. Побочные действия — снаружи функций обновления состояния (React может вызвать их дважды)
+        setFailedMarks((m) => { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n })
+        // на экране — то, что было до правки (на сервере она не записана); после перечитывания строка сменится новой
+        setEdits((e) => { const mp = { ...((e[field] ?? {}) as Record<string, unknown>) }; if (was === undefined || was === null) delete mp[key]; else mp[key] = was; return { ...e, [field]: mp } })
+        const p = key.split('::')
+        // текст заметки не теряем: он попадает в плашку, чтобы его можно было скопировать на новую строку
+        const note = field === 'rowComments' && typeof value === 'string' && value.trim() ? ` (заметка: «${value.trim()}»)` : ''
+        const removing = value === null || value === undefined || value === '' || value === false
+        const label = `${p[1] ?? ''} · ${p[3] ?? ''}${p[4] ? ` · ${p[4]}` : ''}${removing ? ' (снять отметку)' : note}`
+        setStaleMarks((list) => list.includes(label) ? list : [...list, label])
+        void reloadDataRef.current()
+        return false
+      }
       setFailedMarks((m) => {
         if (status === 200) { if (!(id in m)) return m; const n = { ...m }; delete n[id]; return n }
-        return { ...m, [id]: { field, key, expired: status === 401 || status === 403, reason: status === 401 ? 'вход истёк' : status === 403 ? 'нет прав' : status === 0 ? 'нет связи с сервером' : `ошибка сервера ${status}` } }
+        return { ...m, [id]: { field, key, was, expired: status === 401 || status === 403, reason: status === 401 ? 'вход истёк' : status === 403 ? 'нет прав' : status === 0 ? 'нет связи с сервером' : `ошибка сервера ${status}` } }
       })
       return status === 200
     })
   }, [])
   const commitMark = useCallback((field: MarkField, key: string, value: unknown) => {
+    const was = ((editsNow.current[field] ?? {}) as Record<string, unknown>)[key]
     updateEdits((e) => {
       const map = { ...((e[field] ?? {}) as Record<string, unknown>) }
       if (value === null || value === undefined || value === '' || value === false) delete map[key]
       else map[key] = value
       return { ...e, [field]: map }
     })
-    void sendMark(field, key, value)
+    void sendMark(field, key, value, was) // was — что было на экране (сервер сверяет со старой записью, если строка устарела)
   }, [updateEdits, sendMark])
   const retryFailedMarks = useCallback(() => {
-    for (const { field, key } of Object.values(failedMarks)) void sendMark(field, key, ((editsNow.current[field] ?? {}) as Record<string, unknown>)[key] ?? null)
+    for (const { field, key, expired, was } of Object.values(failedMarks)) {
+      if (expired) continue
+      const cur = ((editsNow.current[field] ?? {}) as Record<string, unknown>)[key] ?? null
+      void sendMark(field, key, cur, was) // с тем, что было на экране до правки (см. was)
+    }
   }, [failedMarks, sendMark])
   // «Закрыть» — человек понял и записал/отметит сам: плашка и предупреждение при закрытии вкладки убираются
   const dismissFailedMarks = useCallback(() => setFailedMarks({}), [])
@@ -468,9 +499,11 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     if (!list.length) return null
     const label = (f: MarkField) => f === 'rowColors' ? 'цвет' : f === 'rowComments' ? 'заметка' : f === 'hiddenLosses' ? 'скрытие' : 'выбор варианта'
     const expired = list.some((x) => x.expired)
+    const retryable = list.some((x) => !x.expired)
     const items = (expired ? list : list.slice(0, 3)).map((x) => { const p = x.key.split('::'); return `${label(x.field)}: ${p[1] ?? ''} · ${p[3] ?? ''}` })
     // вход истёк: «Повторить» с тем же входом не поможет, а повторный вход сбрасывает несохранённое — показываем ВСЕ строки, чтобы их записать
-    return { text: `Не сохранено на сервере (${expired ? `${list.find((x) => x.expired)!.reason}: запишите эти строки, войдите заново и отметьте их ещё раз` : list[0].reason}): ${items.join('; ')}${!expired && list.length > 3 ? ` и ещё ${list.length - 3}` : ''}. На экране видно, но после перезагрузки пропадёт.`, canRetry: !expired }
+    const exp = list.find((x) => x.expired)
+    return { text: `Не сохранено на сервере (${expired ? `${exp!.reason}: запишите эти строки, войдите заново и отметьте их ещё раз` : list[0].reason}): ${items.join('; ')}${!expired && list.length > 3 ? ` и ещё ${list.length - 3}` : ''}. На экране видно, но после перезагрузки пропадёт.`, canRetry: retryable }
   }, [failedMarks])
 
   const undo = useCallback(() => {
@@ -480,18 +513,15 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     history.current = hist.slice(0, -1)
     setCanUndo(history.current.length > 0)
     setEdits((current) => {
-      // отметки строк — через sendMark (учёт несохранённых и плашка «Повторить»), остальное — как раньше
+      // отметки строк (цвет, заметка, скрытие, выбор варианта) отмена НЕ трогает: в снимке истории — состояние до перечитывания данных,
+      // и сравнение с ним сняло бы чужие и перенесённые отметки (ревью 18.12.2026). Отменяется всё остальное, как раньше
       const markFields: MarkField[] = ['rowColors', 'rowComments', 'hiddenLosses', 'ambiguousChoices']
       const rest = { ...prev }
-      for (const f of markFields) {
-        const cur = (current[f] ?? {}) as Record<string, unknown>, tgt = (prev[f] ?? {}) as Record<string, unknown>
-        for (const k of diffKeys(cur as any, tgt as any)) void sendMark(f, k, tgt[k] ?? null)
-        ;(rest as any)[f] = current[f]
-      }
+      for (const f of markFields) (rest as any)[f] = current[f]
       syncUndoToServer(current, rest).then(reportOpResult)
-      return prev
+      return rest
     })
-  }, [reportOpResult, sendMark])
+  }, [reportOpResult])
 
   useEffect(() => {
     try { localStorage.setItem(KEY, JSON.stringify(edits)) } catch { /* ignore quota */ }
@@ -859,10 +889,32 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     return problems.length ? { ok: false, message: 'Обновлено не полностью: ' + problems.join('; ') } : { ok: true, message: (city ? `${city}: закупки из iiko обновлены` : 'Закупки из iiko обновлены') }
   }, [loadData, loadMatching, loadPeriods, loadVenues, reloadMarks, pollUntilSyncDone, bumpData])
 
-  const reloadData = useCallback(async () => {
-    try { await loadVenues(); await loadPeriods(); await reloadMarks(); await loadData(periodKeyRef.current); await loadMatching(periodKeyRef.current) } catch { /* сеть моргнула — данные обновятся при следующем действии */ }
-    bumpData()
+  // одно перечитывание за раз: пачка ответов «данные обновились» (409) или несколько поводов сразу не запускают параллельные загрузки
+  // попросили ещё раз, пока шло — после текущего выполняется ещё один проход (текущий мог начаться до новой загрузки)
+  const reloadInFlight = useRef<Promise<void> | null>(null)
+  const reloadAgain = useRef(false)
+  const reloadData = useCallback((): Promise<void> => {
+    if (reloadInFlight.current) { reloadAgain.current = true; return reloadInFlight.current }
+    const run = (async () => {
+      try {
+        do {
+          reloadAgain.current = false
+          try { await loadVenues(); await loadPeriods(); await reloadMarks(); await loadData(periodKeyRef.current); await loadMatching(periodKeyRef.current) } catch { /* сеть моргнула — данные обновятся при следующем действии */ }
+          bumpData()
+        } while (reloadAgain.current)
+      } finally { reloadInFlight.current = null } // сразу после последней проверки — новый запрос запустит новый проход
+    })()
+    reloadInFlight.current = run
+    return run
   }, [loadData, loadMatching, loadPeriods, loadVenues, reloadMarks, bumpData])
+  // окно заметки/комментария, чья строка пропала после перечитывания (кол-во/сумма изменились): набранный текст — в жёлтую плашку
+  const keepNoteDraft = useCallback((rowKey: string, text: string) => {
+    if (!text.trim()) return
+    const p = rowKey.split('::')
+    const label = `${p[1] ?? ''} · ${p[3] ?? ''}${p[4] ? ` · ${p[4]}` : ''} (заметка: «${text.trim()}»)`
+    setStaleMarks((list) => list.includes(label) ? list : [...list, label])
+  }, [])
+  reloadDataRef.current = reloadData
 
   // Матрица версионирована по периодам так же, как факты — цены реально
   // отличаются месяц к месяцу, так что план всегда должен браться из
@@ -1020,7 +1072,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   // Свой комментарий/цвет строки (Проверка цен) — key = buildRowKey(...) из
   // lib/data.ts, не Row.id (тот меняется от парсинга к парсингу).
   const setRowComment = useCallback((key: string, value: string | null) => {
-    commitMark('rowComments', key, value || null)
+    commitMark('rowComments', key, value?.trim() || null) // только пробелы — это удаление заметки (как на сервере)
   }, [commitMark])
   const setRowColor = useCallback((key: string, value: RowColor | null) => {
     commitMark('rowColors', key, value)
@@ -1090,7 +1142,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     venueLabel,
     acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setHiddenLoss, setAmbiguousChoice,
     reset, replaceAll, undo, canUndo,
-    saveError, dismissSaveError, failedMarksText, retryFailedMarks, dismissFailedMarks,
+    saveError, dismissSaveError, keepNoteDraft, failedMarksText, retryFailedMarks, dismissFailedMarks, staleMarksText, dismissStaleMarks,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,
   }
   return <EditsContext.Provider value={value}>{children}</EditsContext.Provider>

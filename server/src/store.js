@@ -168,6 +168,8 @@ function orgPaths(orgId) {
   }
 }
 const orgDatasetPath = (orgId, period) => join(orgDir(orgId), `dataset-${period}.json`)
+/** Время файла загрузки периода (0 — нет файла): чтобы кэш ключей строк знал, что загрузку перезаписали. */
+export const datasetMtime = (orgId, period) => { try { return statSync(orgDatasetPath(orgId, period)).mtimeMs } catch { return 0 } }
 // Старые per-period файлы (matrix-<period>.json) — матрица раньше привязывалась
 // к месяцу, как и факты из iiko. Больше не создаются (см. getMatrix/saveMatrix
 // ниже), но функция остаётся для одноразовой миграции уже накопленных файлов

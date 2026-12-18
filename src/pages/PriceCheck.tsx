@@ -66,8 +66,8 @@ const STATUS_FILTERS: { id: Status; label: string }[] = [
  *  (кг, шт, л, «банка 400г», «1*0,500» и любой другой текст) — для любого товара, не только для ассортиментов. */
 const packLabel = (r: { pack?: string }) => String(r.pack ?? '').trim()
 
-export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: Row[]; city?: string | null; noData?: boolean; headerSlot?: HTMLElement | null }) {
-  const { setRowComment, setRowColor, setAmbiguousChoice, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey, setPeriod } = useEdits()
+export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: Row[]; active?: boolean; city?: string | null; noData?: boolean; headerSlot?: HTMLElement | null }) {
+  const { setRowComment, setRowColor, setAmbiguousChoice, keepNoteDraft, edits, rows: allRows, allPeriodsMode, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey, setPeriod } = useEdits()
   // роль 4: только смотреть — покраска строк, заметки и выбор варианта недоступны (их ставят роли 5 и 6), фильтры и «Обновить iiko» — можно
   const canEdit = can.edit(levelOf(useAuth().user))
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
@@ -133,10 +133,6 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
     const t = setInterval(() => { if (document.visibilityState === 'visible' && !updBusy.current) void reloadStatus() }, 6000)
     return () => clearInterval(t)
   }, [reloadStatus])
-  useEffect(() => {
-    if (wasBusy.current && !serverBusy && !updBusy.current) void reloadData()
-    wasBusy.current = serverBusy
-  }, [serverBusy, reloadData])
   const [q, setQ] = useState('')
   const [active, setActive] = useState<Set<Status>>(new Set())
   // «С заметкой» — строки, где уже есть свой комментарий или цветовая
@@ -181,6 +177,20 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
   // Открытый попап "заметка/цвет" — по rowKey строки, не по id (id меняется
   // между парсингами, а попап открыт как раз пока пользователь печатает).
   const [openNoteFor, setOpenNoteFor] = useState<string | null>(null)
+  // Перечитать данные, когда чужое обновление закончилось ИЛИ сменилось время последней загрузки (ночное автообновление, чужой «Обновить
+  // iiko», пока вкладка была скрыта — «идёт обновление» мы тогда не видели): иначе отметки ставились бы на строки старой загрузки.
+  // Одно перечитывание на событие
+  const lastSyncSeen = useRef<string | null | undefined>(undefined)
+  const reloadPending = useRef(false)
+  useEffect(() => {
+    const ls = status?.lastSync ?? null
+    const finished = wasBusy.current && !serverBusy
+    const changed = !!status && lastSyncSeen.current !== undefined && ls !== lastSyncSeen.current
+    wasBusy.current = serverBusy
+    if (status) lastSyncSeen.current = ls
+    if (finished || changed) reloadPending.current = true // перечитаем, как только освободимся (своя загрузка / чужая)
+    if (reloadPending.current && !serverBusy && !updBusy.current) { reloadPending.current = false; void reloadData() }
+  }, [status, serverBusy, reloadData])
   const [draft, setDraft] = useState('')
 
   // Голый текст вида "1.5", "1 шт 20 гр", "0.056 сикс" — это ФАСОВКА, а не
@@ -346,6 +356,17 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
     })
     return groupStarsAdjacent(sorted)
   }, [rows, q, active, sort, moneyMode, onlyNoted, onlyDiff, hideEmpty, supplierFilter, productFilter, starByRowKey, venueLabel])
+  // строка окна заметки пропала из данных (перечитали — кол-во/сумма изменились): окно закрываем, набранный текст — в жёлтую плашку
+  // (только при перечитывании того же месяца: строки нет во ВСЕХ строках месяца, а не скрыта фильтром/городом; заметка — та, что была при
+  // открытии окна)
+  const noteOrig = useRef<{ key: string; text: string; period: string } | null>(null)
+  useEffect(() => { noteOrig.current = openNoteFor ? { key: openNoteFor, text: edits.rowComments[openNoteFor] ?? '', period: periodKey } : null }, [openNoteFor])  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const o = noteOrig.current
+    if (!openNoteFor || !o || o.period !== periodKey || allPeriodsMode || !allRows.length || allRows.some((r) => r.rowKey === openNoteFor)) return
+    if (draft.trim() && draft.trim() !== o.text.trim()) keepNoteDraft(openNoteFor, draft)
+    setOpenNoteFor(null)
+  }, [allRows])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const s = useMemo(() => summarize(filtered), [filtered])
   // Раньше была ручная кнопка "Показать ещё" (убрана — не работала как

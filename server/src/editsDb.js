@@ -50,6 +50,11 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS ambiguous_choices (org_id TEXT NOT NULL, key TEXT NOT NULL, price REAL NOT NULL, label TEXT, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS hidden_losses     (org_id TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (org_id, key));
 `)
+// Время записи отметки строки (18.12.2026): при повторной загрузке месяца у позиции бывает несколько старых ключей — переносится
+// последняя по времени (rowid не годится: ON CONFLICT DO UPDATE его не меняет). Старые записи — 0.
+for (const t of ['row_comments', 'row_colors', 'ambiguous_choices', 'hidden_losses']) {
+  if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'ts')) db.exec(`ALTER TABLE ${t} ADD COLUMN ts INTEGER NOT NULL DEFAULT 0`)
+}
 // Миграция: product_links изначально была без pack (ключ привязки стал
 // учитывать фасовку позже) — на уже существующих базах столбца может не
 // быть; ALTER падает, если он уже есть, это и есть проверка "уже сделано".
@@ -90,11 +95,11 @@ export function readEditsFromFile(path, orgId) {
     for (const sql of ["ALTER TABLE product_links ADD COLUMN pack TEXT NOT NULL DEFAULT ''", 'ALTER TABLE venue_overrides ADD COLUMN alias TEXT', 'ALTER TABLE venue_overrides ADD COLUMN matrix TEXT', "ALTER TABLE product_links ADD COLUMN restaurant TEXT NOT NULL DEFAULT ''"]) {
       try { d.exec(sql) } catch { /* столбец уже есть или таблицы нет */ }
     }
-    return readEdits(d, orgId)
+    return readEdits(d, orgId, true)
   } finally { d.close() }
 }
 
-function readEdits(db, orgId) {
+function readEdits(db, orgId, withTs = false) {
   const productRenames = Object.fromEntries(
     db.prepare('SELECT original, name FROM product_renames WHERE org_id=?').all(orgId).map((r) => [r.original, r.name]))
   const supplierRenames = Object.fromEntries(
@@ -128,15 +133,25 @@ function readEdits(db, orgId) {
   const planOverrides = Object.fromEntries(
     db.prepare('SELECT key, price FROM plan_overrides WHERE org_id=?').all(orgId).map((r) => [r.key, r.price]))
   const rowComments = Object.fromEntries(
-    db.prepare('SELECT key, text FROM row_comments WHERE org_id=?').all(orgId).map((r) => [r.key, r.text]))
+    db.prepare('SELECT key, text FROM row_comments WHERE org_id=? ORDER BY rowid').all(orgId).map((r) => [r.key, r.text]))
   const rowColors = Object.fromEntries(
-    db.prepare('SELECT key, color FROM row_colors WHERE org_id=?').all(orgId).map((r) => [r.key, r.color]))
+    db.prepare('SELECT key, color FROM row_colors WHERE org_id=? ORDER BY rowid').all(orgId).map((r) => [r.key, r.color]))
   const ambiguousChoices = Object.fromEntries(
-    db.prepare('SELECT key, price, label FROM ambiguous_choices WHERE org_id=?').all(orgId).map((r) => [r.key, { price: r.price, label: r.label ?? null }]))
+    db.prepare('SELECT key, price, label FROM ambiguous_choices WHERE org_id=? ORDER BY rowid').all(orgId).map((r) => [r.key, { price: r.price, label: r.label ?? null }]))
   // таблицы может не быть в старой копии базы (restore.tar до 17.12.2026) — тогда скрытых нет
   let hiddenLosses = {}
-  try { hiddenLosses = Object.fromEntries(db.prepare('SELECT key FROM hidden_losses WHERE org_id=?').all(orgId).map((r) => [r.key, true])) } catch { /* нет таблицы */ }
-  return { productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices, hiddenLosses }
+  try { hiddenLosses = Object.fromEntries(db.prepare('SELECT key FROM hidden_losses WHERE org_id=? ORDER BY rowid').all(orgId).map((r) => [r.key, true])) } catch { /* нет таблицы */ }
+  const out = { productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices, hiddenLosses }
+  // для восстановления из копии — время записи отметок (иначе после восстановления все отметки «одного возраста» и перенос выбрал бы
+  // не последнюю); в старых копиях колонки ts нет — тогда без времени
+  if (withTs) {
+    const markTs = {}
+    for (const [field, table] of [['rowColors', 'row_colors'], ['rowComments', 'row_comments'], ['hiddenLosses', 'hidden_losses'], ['ambiguousChoices', 'ambiguous_choices']]) {
+      try { markTs[field] = Object.fromEntries(db.prepare(`SELECT key, ts FROM ${table} WHERE org_id=?`).all(orgId).map((r) => [r.key, Number(r.ts) || 0])) } catch { markTs[field] = {} }
+    }
+    out.markTs = markTs
+  }
+  return out
 }
 
 function hasAnyRows(orgId) {
@@ -323,19 +338,43 @@ export function resetEdits(orgId) {
 }
 
 /** value: свой текст пользователя к этой ровно закупке (Проверка цен); null/пусто — снять. key = buildRowKey(...) из lib/data.ts. */
+// Сняли отметку строки — снимаем и её старые копии у той же позиции (ключи прежних загрузок месяца с другими кол-вом/суммой), иначе
+// при следующем переносе (remapRowMarks) старая отметка «воскресла» бы на строке. Только месяцы; ключи текущей загрузки (liveKeys) не
+// трогаем — у двух строк одной позиции свои отметки.
+export function clearOldMarkCopies(table, orgId, key, liveKeys, onlyValue = null) {
+  const parts = key.split('::')
+  if (parts.length < 7 || !/^\d{4}-\d{2}$/.test(parts[0])) return
+  const prefix = parts.slice(0, 5).join('::') + '::'
+  for (const r of db.prepare(`SELECT key FROM ${table} WHERE org_id=? AND key LIKE ?`).all(orgId, `${parts[0]}::%`)) { // сравнение префикса — в JS (длина строк в SQLite и JS считается по-разному)
+    if (!r.key.startsWith(prefix)) continue
+    if (onlyValue != null && markValue(table, orgId, r.key) !== onlyValue) continue
+    if (r.key !== key && !liveKeys?.has(r.key) && r.key.split('::').length === parts.length) db.prepare(`DELETE FROM ${table} WHERE org_id=? AND key=?`).run(orgId, r.key)
+  }
+}
+/** Текущее значение отметки для сравнения с тем, что видел человек (цвет / текст / true / «цена|подпись»), или null. */
+export function markValue(table, orgId, key) {
+  if (table === 'ambiguous_choices') {
+    const r = db.prepare('SELECT price, label FROM ambiguous_choices WHERE org_id=? AND key=?').get(orgId, String(key))
+    return r ? `${Number(r.price)}|${r.label ?? ''}` : null
+  }
+  const t = { row_colors: 'color', row_comments: 'text', hidden_losses: "'1'" }[table]
+  if (!t) return null
+  const r = db.prepare(`SELECT ${t} AS v FROM ${table} WHERE org_id=? AND key=?`).get(orgId, String(key))
+  return r ? String(r.v) : null
+}
 export function setRowComment(orgId, key, value) {
   const k = str(key)
   if (!k) return
   const v = String(value || '').trim()
   if (!v) db.prepare('DELETE FROM row_comments WHERE org_id=? AND key=?').run(orgId, k)
-  else db.prepare('INSERT INTO row_comments (org_id, key, text) VALUES (?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET text=excluded.text').run(orgId, k, v)
+  else db.prepare('INSERT INTO row_comments (org_id, key, text, ts) VALUES (?,?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET text=excluded.text, ts=excluded.ts').run(orgId, k, v, Date.now())
 }
 
 /** Анализ потерь: строку «Заказ не по матрице» (key = rowKey закупки) скрыли — она не входит в список и итоги потерь. value: true — скрыть, иначе вернуть. */
 export function setHiddenLoss(orgId, key, value) {
   const k = str(key)
   if (!k) return
-  if (value === true) db.prepare('INSERT INTO hidden_losses (org_id, key) VALUES (?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, k)
+  if (value === true) db.prepare('INSERT INTO hidden_losses (org_id, key, ts) VALUES (?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET ts=excluded.ts').run(orgId, k, Date.now())
   else db.prepare('DELETE FROM hidden_losses WHERE org_id=? AND key=?').run(orgId, k)
 }
 
@@ -347,7 +386,7 @@ export function setRowColor(orgId, key, value) {
   const k = str(key)
   if (!k) return
   if (value === null || value === undefined || !VALID_ROW_COLORS.has(value)) { db.prepare('DELETE FROM row_colors WHERE org_id=? AND key=?').run(orgId, k); return }
-  db.prepare('INSERT INTO row_colors (org_id, key, color) VALUES (?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET color=excluded.color').run(orgId, k, value)
+  db.prepare('INSERT INTO row_colors (org_id, key, color, ts) VALUES (?,?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET color=excluded.color, ts=excluded.ts').run(orgId, k, value, Date.now())
 }
 
 /**
@@ -365,8 +404,8 @@ export function setAmbiguousChoice(orgId, key, value) {
   const price = Number(value.price)
   if (!Number.isFinite(price)) return
   const label = value.label == null ? null : String(value.label)
-  db.prepare('INSERT INTO ambiguous_choices (org_id, key, price, label) VALUES (?,?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET price=excluded.price, label=excluded.label')
-    .run(orgId, k, price, label)
+  db.prepare('INSERT INTO ambiguous_choices (org_id, key, price, label, ts) VALUES (?,?,?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET price=excluded.price, label=excluded.label, ts=excluded.ts')
+    .run(orgId, k, price, label, Date.now())
 }
 
 // e's fields are whatever JSON the client sent ("Импорт" uploads a file
@@ -380,6 +419,11 @@ const plainObject = (x) => (x && typeof x === 'object' && !Array.isArray(x)) ? x
 
 /** Full-blob restore — used by "Импорт" (explicit, deliberate user action) and the legacy-JSON migration. */
 export function replaceAllEdits(orgId, e) {
+  // время записи отметок, которые уже есть: импорт без времени (выгрузка из программы его не содержит) сохраняет прежнее у тех же ключей
+  const prevTs = {}
+  for (const [field, table] of [['rowColors', 'row_colors'], ['rowComments', 'row_comments'], ['hiddenLosses', 'hidden_losses'], ['ambiguousChoices', 'ambiguous_choices']]) {
+    prevTs[field] = new Map(db.prepare(`SELECT key, ts FROM ${table} WHERE org_id=?`).all(orgId).map((r) => [r.key, Number(r.ts) || 0]))
+  }
   const edits = plainObject(e)
   tx(() => {
     for (const t of TABLES) db.prepare(`DELETE FROM ${t} WHERE org_id=?`).run(orgId)
@@ -436,25 +480,28 @@ export function replaceAllEdits(orgId, e) {
       const p = Number(price); if (!Number.isFinite(p)) continue
       db.prepare('INSERT INTO plan_overrides (org_id, key, price) VALUES (?,?,?)').run(orgId, k, p)
     }
+    // время из копии (в т.ч. 0 — старая запись); если в данных времени нет вовсе (импорт выгрузки) — прежнее время того же ключа
+    const hasTs = edits.markTs && typeof edits.markTs === 'object'
+    const tsOf = (field, k) => { if (hasTs) { const v = Number(plainObject(edits.markTs[field])[k]); return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0 } return prevTs[field]?.get(k) ?? 0 }
     for (const [key, text] of Object.entries(plainObject(edits.rowComments))) {
       const k = str(key); if (!k) continue
       const v = String(text || '').trim(); if (!v) continue
-      db.prepare('INSERT INTO row_comments (org_id, key, text) VALUES (?,?,?)').run(orgId, k, v)
+      db.prepare('INSERT INTO row_comments (org_id, key, text, ts) VALUES (?,?,?,?)').run(orgId, k, v, tsOf('rowComments', k))
     }
     for (const [key, on] of Object.entries(plainObject(edits.hiddenLosses))) {
       const k = str(key); if (!k || on !== true) continue
-      db.prepare('INSERT INTO hidden_losses (org_id, key) VALUES (?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, k)
+      db.prepare('INSERT INTO hidden_losses (org_id, key, ts) VALUES (?,?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, k, tsOf('hiddenLosses', k))
     }
     for (const [key, color] of Object.entries(plainObject(edits.rowColors))) {
       const k = str(key); if (!k || !VALID_ROW_COLORS.has(color)) continue
-      db.prepare('INSERT INTO row_colors (org_id, key, color) VALUES (?,?,?)').run(orgId, k, color)
+      db.prepare('INSERT INTO row_colors (org_id, key, color, ts) VALUES (?,?,?,?)').run(orgId, k, color, tsOf('rowColors', k))
     }
     for (const [key, vRaw] of Object.entries(plainObject(edits.ambiguousChoices))) {
       const k = str(key); if (!k) continue
       const v = plainObject(vRaw)
       const price = Number(v.price); if (!Number.isFinite(price)) continue
       const label = v.label == null ? null : String(v.label)
-      db.prepare('INSERT INTO ambiguous_choices (org_id, key, price, label) VALUES (?,?,?,?)').run(orgId, k, price, label)
+      db.prepare('INSERT INTO ambiguous_choices (org_id, key, price, label, ts) VALUES (?,?,?,?,?)').run(orgId, k, price, label, tsOf('ambiguousChoices', k))
     }
   })
 }
@@ -508,25 +555,31 @@ export function pruneAudit(days = 365) {
 const markNorm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase()
 const markPack = (s) => markNorm(s).replace(/(?<=\d),(?=\d)/g, '.').replace(/\.$/, '')
 const markKeyOf = (period, rest, it) => [period, markNorm(rest), markNorm(it.s), markNorm(it.p), markPack(it.k), it.q, it.m].join('::')
-const markBaseOf = (key) => key.split('::').slice(0, 5).join('::')
+export const markBaseOf = (key) => key.split('::').slice(0, 5).join('::')
 const MARK_TABLES = ['row_colors', 'row_comments', 'ambiguous_choices', 'hidden_losses']
+/** Ключи строк загрузки периода: множество живых ключей и «позиция без кол-ва и суммы» → ключи. */
+export function markIndexOf(period, dataset) {
+  const keys = new Set(), byBase = new Map()
+  for (const r of dataset?.restaurants || []) for (const it of r.items || []) {
+    const k = markKeyOf(period, r.name, it); keys.add(k) // живые — все строки загрузки (и с нулевым/отрицательным кол-вом)
+    if (!(it.m > 0) || !(it.q > 0)) continue
+    const b = markBaseOf(k); byBase.set(b, [...(byBase.get(b) || []), k])
+  }
+  return { keys, byBase }
+}
 /** dataset — загрузка периода как в dataset-<период>.json. Возвращает, сколько отметок перенесено. */
 export function remapRowMarks(orgId, period, dataset) {
   if (!dataset?.restaurants?.length) return 0
   // только месяцы: старые загрузки «с … по …» экран собирает из более свежих месяцев (composeRange), их ключи с файлом отрезка не
   // совпадают — перенос по такому файлу увёл бы видимые отметки на строки, которых на экране нет
   if (!/^\d{4}-\d{2}$/.test(period)) return 0
-  const keys = new Set(), byBase = new Map()
-  for (const r of dataset.restaurants) for (const it of r.items || []) {
-    if (!(it.m > 0) || !(it.q > 0)) continue
-    const k = markKeyOf(period, r.name, it); keys.add(k)
-    const b = markBaseOf(k); byBase.set(b, [...(byBase.get(b) || []), k])
-  }
+  const { keys, byBase } = markIndexOf(period, dataset)
   let moved = 0
   tx(() => {
     for (const table of MARK_TABLES) {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) continue
-      const rows = db.prepare(`SELECT key FROM ${table} WHERE org_id=? AND key LIKE ?`).all(orgId, `${period}::%`)
+      // свежие записи первыми: у позиции может быть несколько «мёртвых» ключей (красили после разных загрузок) — переносим последний
+      const rows = db.prepare(`SELECT key FROM ${table} WHERE org_id=? AND key LIKE ? ORDER BY ts DESC, rowid DESC`).all(orgId, `${period}::%`)
       const has = new Set(rows.map((r) => r.key))
       for (const { key } of rows) {
         if (key.split('::')[0] !== period || keys.has(key)) continue // ключ живой
