@@ -278,7 +278,7 @@ export default function Dashboard({ rows, onNav }: { rows: Row[]; onNav?: (p: st
                             {r.items.map((it, i) => (
                               <Fragment key={i}>
                               {it.off && !r.items[i - 1]?.off && (
-                                <tr className="border-t-2 border-ink-600"><td colSpan={8} className="bg-ink-900/60 px-2 py-1 text-[11px] font-medium text-fg-500">Скрытые — не входят в итоги ({r.offCount}). Вернуть в расчёт — 👁 в строке</td></tr>
+                                <tr className="border-t-2 border-ink-600"><td colSpan={8} className="bg-ink-900/60 px-2 py-1 text-[11px] font-medium text-fg-500">Скрытые — не входят в итоги ({r.offCount})</td></tr>
                               )}
                               <tr className={`border-t border-ink-700/40 ${it.off ? 'bg-ink-900/40 [&>td:not(:last-child)]:opacity-50 [&>td:not(:last-child)]:grayscale' : ''}`} title={it.off ? 'Скрыта: не входит в итоги' : undefined}>
                                 <td className="max-w-0 px-2 py-1.5 text-fg-200">
