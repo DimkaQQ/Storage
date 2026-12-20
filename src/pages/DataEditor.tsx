@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PACK_PICKER } from '../lib/features'
 import { linkTargetList, groupMembersOf, TARGET_SEP } from '../lib/data'
-import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, isPackSensitiveProduct } from '../lib/data'
+import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, isPackSensitiveProduct, packMattersForLink, packKeptNames, packLinksMatter } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth, levelOf, can } from '../lib/auth'
 import { fetchPeriods, fetchDataset } from '../lib/api'
@@ -356,6 +356,10 @@ export default function DataEditor() {
     const assortment = !!row.pack && row.productSegment.includes('асс') && isPackSensitiveProduct(row.productSegment)
     return many || assortment ? row.pack : ''
   }
+  // фасовка в привязке этого названия к строке важна (ягоды/пюре/ассортименты) — то же правило, что в расчёте (packKeptNames)
+  const keptNames = packKeptNames(edits.productLinks)
+  const packKeptFor = (row: MatrixRow, name: string) =>
+    packMattersForLink(row.productSegment) || packMattersForLink(norm(name)) || keptNames.has(`${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}`)
   const resolveExplicitLink = (row: MatrixRow): { rawProduct: string; pack: string } | null => {
     const exact = linkedRawNameByTarget.get(`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}::${row.pack}`)
     if (exact) return { rawProduct: exact, pack: row.pack }
@@ -426,7 +430,7 @@ export default function DataEditor() {
     // иначе привязка без фасовки (ловит закупку в любой упаковке) —
     // но у строки без своей фасовки (колонки F нет) фасовку из прежней привязки сохраняем, только если товар под НОВЫМ названием
     // реально приходил в этой фасовке — иначе плоская привязка (любая фасовка), как раньше
-    const keepPack = packPicker && !row.pack && explicit?.pack && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
+    const keepPack = packPicker && !row.pack && explicit?.pack && packKeptFor(row, next) && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
     const linkPack = linkPackOf(row) || keepPack
     const newKey = next ? `${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}` : ''
     // прежнее название снимаем ТОЛЬКО с этой строки: если оно привязано и к другим строкам (несколько строк на одно название),
@@ -434,12 +438,33 @@ export default function DataEditor() {
     const oldKey = explicit ? `${row.restaurantNorm}::${row.supplierNorm}::${norm(explicit.rawProduct)}::${explicit.pack}` : ''
     // привязка с фасовкой (ягоды/пюре «в асс»): ключ уже ведёт к ДРУГОЙ строке — спрашиваем ДО любых изменений
     // перепривязка (не группа) — только у ягод/пюре «в асс», где фасовка = вкус; остальные товары с одним названием группируются
-    const packOwned = !!linkPack && (!!linkPackOf(row) || isPackSensitiveProduct(norm(next)))
+    const packOwned = !!linkPack && (!!linkPackOf(row) || packKeptFor(row, next))
     if (next && packOwned && !conflictOk(newKey, row)) return
     if (oldKey && oldKey !== newKey) detachRow(oldKey, row)
     // у строки без своей фасовки снимаем и остальные привязки прежнего названия к ней (с другими фасовками). У строк с фасовкой
     // в матрице так нельзя: «ягода с/м в асс» — общее имя всех ягод поставщика, задели бы чужие строки
     if (packPicker && explicit && !row.pack) for (const l of rowLinksFor(row, explicit.rawProduct)) if (l.key !== oldKey && l.key !== newKey) detachRow(l.key, row)
+    // 19.12.2026: у обычных товаров (не ягоды/пюре/ассортименты) закупка в «чужой» упаковке находится по привязкам этого названия с
+    // другими фасовками (packFreeLinks в data.ts). Поэтому, убрав/заменив название у строки, снимаем строку из ВСЕХ привязок этого
+    // названия (под любыми фасовками) — иначе оставшаяся привязка подхватила бы закупки и название «вернулось» бы
+    for (const cleared of new Set([explicit?.rawProduct ?? '', displayedName])) {
+      if (!cleared || norm(cleared) === norm(next) || packKeptFor(row, cleared)) continue
+      // у строки с фасовкой в матрице (колонка F) соседние строки того же названия — другие строки матрицы: их привязки (и общую
+      // привязку без фасовки) не трогаем; расчёт к таким строкам привязки и не складывает
+      const removing = rowLinksFor(row, cleared).filter((l) => l.key !== newKey && l.key !== oldKey && (!row.pack || normPack(l.pack) === row.pack))
+      for (const l of removing) detachRow(l.key, row)
+      // у названия остаются привязки по другим фасовкам (к другим строкам) — снятую фасовку помечаем отвязкой, иначе расчёт сложил бы
+      // оставшиеся в «любую фасовку» и закупки этой фасовки ушли бы к чужой строке
+      const base = `${row.restaurantNorm}::${row.supplierNorm}::${norm(cleared)}::`
+      const gone = new Set([...removing.map((l) => l.key), oldKey])
+      const othersRemain = Object.entries(edits.productLinks).some(([k, l]) => k.startsWith(base) && k !== base && !gone.has(k) && !!l.targetProduct)
+      if (othersRemain) for (const lk of gone) {
+        const l = edits.productLinks[lk]
+        if (!lk || !l?.pack || lk === newKey) continue
+        if (linkTargetList(l.targetProduct).some((tg) => norm(tg) !== row.productSegment)) continue // у ключа остаются другие строки
+        setProductLink(lk, { ...l, targetProduct: '' })
+      }
+    }
     // ОТВЯЗКА: программа независима от матрицы — убрали/заменили название, и закупки под СТАРЫМ
     // названием больше к этой строке не цепляются, даже если оно совпадает с матрицей по тексту.
     // Отвязка = привязка с пустым targetProduct (см. DETACHED в data.ts). Нужна только для названий,
@@ -1038,11 +1063,11 @@ export default function DataEditor() {
                             // есть привязка без фасовки — закупка ловится в любой упаковке, значит показываем «любая»
                             const packs = [...new Set(own.map((l) => normPack(l.pack)).filter(Boolean))]
                             const cur = own.some((l) => !l.pack) || packs.length !== 1 ? '' : packs[0]
-                            // 17.12.2026 (решение заказчика): фасовка важна только у ягод/пюре «в асс» (вкус — в фасовке). У остальных товаров
-                            // выбора нет — «любая» (закупка ловится в любой упаковке); строка, у которой УЖЕ есть привязка с фасовкой (хоть одна), показывает выбор,
-                            // чтобы её можно было вернуть на «любая» или сменить
-                            const sensitive = isPackSensitiveProduct(row.productSegment) || isPackSensitiveProduct(norm(primary))
-                            if (!sensitive && !packs.length) return <span className="text-fg-600" title="Фасовка у этого товара не важна: подходит закупка в любой упаковке">любая</span>
+                            // 19.12.2026 (решение заказчика): фасовка — только у ягод, пюре и ассортиментов (packKeptFor). У остальных товаров выбора
+                            // нет — «любая» (расчёт ловит закупку в любой упаковке, packFreeLinks); выбор остаётся, только если расчёт старые привязки
+                            // этого названия по фасовкам НЕ складывает (packLinksMatter: разные строки «Роти 10шт / 5шт», отвязка, привязка без фасовки)
+                            const sensitive = packKeptFor(row, primary) || (packs.length > 0 && packLinksMatter(edits.productLinks, `${row.restaurantNorm}::${row.supplierNorm}::${norm(primary)}`))
+                            if (!sensitive) return <span className="text-fg-600" title="Фасовка у этого товара не важна: подходит закупка в любой упаковке">любая</span>
                             const opts = new Map(packsOf(row, primary))
                             if (cur && !opts.has(cur)) opts.set(cur, cur)
                             if (!opts.size) return <span className="text-fg-600">любая</span>
@@ -1050,7 +1075,7 @@ export default function DataEditor() {
                               <select
                                 value={cur}
                                 onChange={(e) => commitRowPack(row, primary, e.target.value)}
-                                title="Фасовка, с которой товар приходит из iiko. «Любая» — подходит закупка в любой упаковке; конкретная — нужна для ягод и пюре «в асс», где по фасовке понятен вкус."
+                                title="Фасовка, с которой товар приходит из iiko. «Любая» — подходит закупка в любой упаковке; конкретная — нужна для ягод и пюре, где по фасовке понятен вкус."
                                 className="h-8 w-full min-w-0 truncate rounded-md border border-ink-600 bg-ink-900/60 px-1.5 text-xs text-fg-100 focus:border-brand-500 focus:outline-none"
                               >
                                 <option value="">любая</option>

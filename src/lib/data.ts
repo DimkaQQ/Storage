@@ -1159,6 +1159,118 @@ export function isPackSensitiveProduct(product: string): boolean {
   return product.includes('пюре') || (product.includes('ягод') && product.includes('асс'))
 }
 
+/**
+ * Где фасовка нужна в ПРИВЯЗКЕ «название из iiko → строка матрицы» (19.12.2026, решение заказчика: «фасовка только у ягод — с/м,
+ * импортных и т.д. — и у пюре»): любые ягоды и пюре. Шире, чем isPackSensitiveProduct (тот решает, как сравнивать с матрицей, и его
+ * не трогали: иначе на матрице с колонкой F одиночные «Ягода смородина св.», «Ягода суш» стали бы «Нет в матрице»).
+ */
+export function packMattersForLink(name: string): boolean {
+  // нарочно широко (подстрока): ошибка в эту сторону оставляет всё как было до 19.12.2026 (привязка по фасовке), в обратную — склеила бы
+  // вкусы ассортимента. Ягоды любые (с/м, импортные, «смесь ягодная»), пюре, любые ассортименты «… в асс» / «ассорти»
+  // «асс» — с начала слова («в асс», «ассорти», «ассорт.»), не внутри («классический», «масса»)
+  return name.includes('пюре') || name.includes('ягод') || /(^|[^а-яё])асс/.test(name)
+}
+/** «точка::поставщик::название iiko», у которых фасовка в привязке остаётся: само название или ХОТЬ ОДНА его привязка — ягода/пюре/«асс» */
+const packKeptCache = new WeakMap<object, Set<string>>()
+export function packKeptNames(links: Record<string, ProductLink>): Set<string> {
+  const hit = packKeptCache.get(links)
+  if (hit) return hit
+  const keep = new Set<string>()
+  for (const [k, l] of Object.entries(links)) {
+    if (packMattersForLink(k.split('::')[2] ?? '') || linkTargetList(l.targetProduct).some((t) => packMattersForLink(norm(t)))) keep.add(k.split('::').slice(0, 3).join('::'))
+  }
+  packKeptCache.set(links, keep)
+  return keep
+}
+
+/**
+ * 19.12.2026, решение заказчика: «не привязывать к фасовке — просто поставщик + название». Привязки товаров, которые НЕ ягоды и
+ * НЕ пюре, в расчёте не теряются из-за фасовки: если у названия есть только привязки с фасовкой (старые, их единицы) и все они ведут
+ * к одной и той же строке, закупка в ДРУГОЙ упаковке находится по ним как по привязке без фасовки. Совпала фасовка — своя привязка, как раньше; привязка/отвязка без фасовки — решает она. Ягоды/пюре/ассортименты
+ * — по названию целиком (packKeptNames). Данные в базе не меняются.
+ */
+const packFreeCache = new WeakMap<object, WeakMap<object, Record<string, ProductLink>>>()
+/**
+ * Складывает ли расчёт привязки названия «точка::поставщик::название» по фасовкам в одну привязку без фасовки (см. packFreeLinks):
+ * только если у названия НЕТ привязки/отвязки без фасовки, нет ни одной отвязки по фасовке, все привязки по фасовкам ведут к одной и той
+ * же строке (строкам) и ни одна из этих строк не делится в матрице по фасовке (колонка F). Одно правило для расчёта и Справочников.
+ */
+function foldTargetOf(links: Record<string, ProductLink>, name3: string, keys: string[], packedRows: Set<string>): string | null {
+  if (links[`${name3}::`]) return null
+  const [rest, sup] = name3.split('::')
+  let sig: string | null = null
+  let target = ''
+  for (const k of keys) {
+    const l = links[k]
+    if (!l.targetProduct) return null // отвязка какой-то фасовки — человек сказал «не привязывать», ничего не складываем
+    const list = linkTargetList(l.targetProduct)
+    if (list.some((t) => packedRows.has(`${rest}::${sup}::${norm(t)}`))) return null
+    const mine = [...new Set(list.map((t) => norm(t)))].sort().join(TARGET_SEP)
+    if (sig != null && sig !== mine) return null // ведут к разным строкам («Роти 10шт / 5шт»)
+    sig = mine; target = l.targetProduct
+  }
+  return sig == null ? null : target
+}
+const packedKeysCache = new WeakMap<object, Map<string, string[]>>()
+function packedKeysByName(links: Record<string, ProductLink>): Map<string, string[]> {
+  const hit = packedKeysCache.get(links)
+  if (hit) return hit
+  const by = new Map<string, string[]>()
+  for (const k of Object.keys(links).sort()) {
+    const parts = k.split('::')
+    if (parts.length < 4 || parts.slice(3).join('::') === '') continue
+    const name3 = parts.slice(0, 3).join('::')
+    const a = by.get(name3); a ? a.push(k) : by.set(name3, [k])
+  }
+  packedKeysCache.set(links, by)
+  return by
+}
+/** Справочники: фасовка в привязках этого названия действует (расчёт их НЕ складывает) — тогда показываем выбор фасовки */
+export function packLinksMatter(links: Record<string, ProductLink>, name3: string, packedRows: Set<string> = new Set()): boolean {
+  const keys = packedKeysByName(links).get(name3)
+  if (!keys?.length) return false
+  return packKeptNames(links).has(name3) || foldTargetOf(links, name3, keys, packedRows) == null
+}
+/** packedRows — «точка::поставщик::строка», у которых в матрице есть строки С фасовкой (колонка F): там фасовка различает строки
+ * матрицы (старые ключи), привязки к ним не складываем — как раньше */
+export function packFreeLinks(links: Record<string, ProductLink>, packedRows: Set<string> = new Set(), cacheKey?: object): Record<string, ProductLink> {
+  const hit = cacheKey ? packFreeCache.get(links)?.get(cacheKey) : undefined
+  if (hit) return hit
+  const keepNames = packKeptNames(links)
+  // добавляем только привязку БЕЗ фасовки там, где её нет и где это безопасно (foldTargetOf): привязки по фасовкам остаются как были
+  // (совпала фасовка закупки — своя строка, как раньше), а закупка в другой упаковке находится по названию
+  let out = links
+  for (const [name3, keys] of packedKeysByName(links)) {
+    if (keepNames.has(name3)) continue
+    const target = foldTargetOf(links, name3, keys, packedRows)
+    if (target == null) continue
+    if (out === links) out = { ...links }
+    out[`${name3}::`] = { ...links[keys[0]], pack: '', targetProduct: target }
+  }
+  if (cacheKey) { const m = packFreeCache.get(links) ?? new WeakMap<object, Record<string, ProductLink>>(); m.set(cacheKey, out); packFreeCache.set(links, m) }
+  return out
+}
+const packedRowsCache = new WeakMap<MatchingTable, Set<string>>()
+function packedRowsOf(matching: MatchingTable): Set<string> {
+  const hit = packedRowsCache.get(matching)
+  if (hit) return hit
+  const set = new Set<string>()
+  for (const src of [matching.planPairsByPack, matching.noPriceExact]) for (const k of Object.keys(src ?? {})) {
+    const p = k.split('::'); if (p.length >= 4 && p.slice(3).join('::') !== '') set.add(p.slice(0, 3).join('::'))
+  }
+  packedRowsCache.set(matching, set)
+  return set
+}
+const packFreeEditsCache = new WeakMap<Edits, WeakMap<MatchingTable, Edits>>()
+function withPackFreeLinks(edits: Edits, matching: MatchingTable): Edits {
+  const hit = packFreeEditsCache.get(edits)?.get(matching)
+  if (hit) return hit
+  const links = packFreeLinks(edits.productLinks, packedRowsOf(matching), matching)
+  const res = links === edits.productLinks ? edits : { ...edits, productLinks: links }
+  const m = packFreeEditsCache.get(edits) ?? new WeakMap<MatchingTable, Edits>(); m.set(matching, res); packFreeEditsCache.set(edits, m)
+  return res
+}
+
 function resolveRowPlan(b: BaseRow, edits: Edits, matching: MatchingTable, designatedIndex: DesignatedIndex, knownFlatPairs: Set<string>): Resolved {
   const restaurant = norm(matchRestaurant(edits, b.restaurant))
   // Канон строго ДЛЯ ЭТОГО ресторана (см. supplierAliasFor) — один и тот
@@ -1511,7 +1623,9 @@ export const isExcludedPair = (supplier: string, product: string) => {
 }
 
 /** Builds display rows by applying edits and resolving plan/status. */
-export function computeRows(base: BaseRow[], edits: Edits, matchingIn: MatchingTable = EMPTY_MATCHING, venues: VenueMeta[] = [], manual = false): Row[] {
+export function computeRows(base: BaseRow[], editsIn: Edits, matchingIn: MatchingTable = EMPTY_MATCHING, venues: VenueMeta[] = [], manual = false): Row[] {
+  // фасовка в привязках — только у ягод и пюре (packFreeLinks)
+  const edits = withPackFreeLinks(editsIn, matchingIn)
   // привязки «одно название → несколько строк» смотрят на служебные строки-группы (withGroupTargets)
   const { matching, members: groupMembers } = withGroupTargets(withSupplierLinks(scopedMatching(matchingIn, linkTargets(edits)), edits, manual), edits.productLinks)
   const mr = (restaurant: string) => matchRestaurant(edits, restaurant)
