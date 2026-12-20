@@ -1064,17 +1064,27 @@ export default function DataEditor() {
                             // 20.12.2026 (решение заказчика): выбор фасовки у ВСЕХ товаров; после переноса стоит та фасовка, что была в колонке F
                             const opts = new Map(packsOf(row, primary))
                             if (cur && cur !== '__multi' && !opts.has(cur)) opts.set(cur, cur)
-                            if (!opts.size) return <span className="text-fg-600">любая</span>
                             return (
                               <select
                                 value={cur}
-                                onChange={(e) => { if (e.target.value !== '__multi') commitRowPack(row, primary, e.target.value) }}
+                                onChange={(e) => {
+                                  const v = e.target.value
+                                  if (v === '__multi') return
+                                  if (v === '__custom') {
+                                    // 20.12.2026: своя фасовка — вписать текстом (в списке только те, с которыми товар приходил из iiko)
+                                    const t = window.prompt('Введите фасовку (например: пач. 450гр, 1*0,5, кг):', cur && cur !== '__multi' ? cur : '')
+                                    if (t && t.trim()) commitRowPack(row, primary, t.trim())
+                                    return
+                                  }
+                                  commitRowPack(row, primary, v)
+                                }}
                                 title="Фасовка, с которой товар приходит из iiko. «Любая» — подходит закупка в любой упаковке; конкретная — нужна для ягод и пюре, где по фасовке понятен вкус."
                                 className="h-8 w-full min-w-0 truncate rounded-md border border-ink-600 bg-ink-900/60 px-1.5 text-xs text-fg-100 focus:border-brand-500 focus:outline-none"
                               >
                                 <option value="">любая</option>
                                 {cur === '__multi' && <option value="__multi">несколько фасовок</option>}
                                 {[...opts.entries()].sort((a, b) => a[1].localeCompare(b[1], 'ru')).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                                <option value="__custom">Другая… (вписать)</option>
                               </select>
                             )
                           })()}
