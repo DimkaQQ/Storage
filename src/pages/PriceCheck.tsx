@@ -714,8 +714,8 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                         const was = `было: кол-во ${fmt1(Number(p[5]))}, сумма ${fmt(Number(p[6]))} ₸`
                         const tip = `Накладную в iiko поправили — перепроверьте строку (${was}; стало: кол-во ${fmt1(Number(n[5]))}, сумма ${fmt(Number(n[6]))} ₸).${canEdit ? ' Нажмите, когда проверили.' : ''}`
                         return canEdit
-                          ? <button onClick={() => ackMarkChange(r.rowKey)} title={tip} className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-warn text-[11px] font-bold leading-none text-ink-950 hover:opacity-80">!</button>
-                          : <span title={tip} className="inline-flex h-4 w-4 shrink-0 cursor-default items-center justify-center rounded-full bg-warn text-[11px] font-bold leading-none text-ink-950">!</span>
+                          ? <button onClick={() => ackMarkChange(r.rowKey)} title={tip} className="inline-flex shrink-0 text-warn hover:opacity-80"><WarnDot /></button>
+                          : <span title={tip} className="inline-flex shrink-0 cursor-default text-warn"><WarnDot /></span>
                       })()}
                       {r.note && <InfoTip text={r.note} align="left" />}
                       <NoteHoverTip text={r.userComment}>
@@ -1040,5 +1040,16 @@ function Th({ children, onClick, sort, k, right, center, width, tight, longLabel
       </span>
       {resizer}
     </th>
+  )
+}
+
+/** Жёлтый кружок с «!» ровно по центру (картинкой, а не буквой — буква в шрифте сидит не по центру) */
+function WarnDot() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="8" fill="currentColor" />
+      <rect x="7" y="3.5" width="2" height="6" rx="1" fill="#1a1206" />
+      <circle cx="8" cy="12" r="1.1" fill="#1a1206" />
+    </svg>
   )
 }
