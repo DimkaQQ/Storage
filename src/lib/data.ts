@@ -1198,18 +1198,18 @@ const packFreeCache = new WeakMap<object, WeakMap<object, Record<string, Product
 function foldTargetOf(links: Record<string, ProductLink>, name3: string, keys: string[], packedRows: Set<string>): string | null {
   if (links[`${name3}::`]) return null
   const [rest, sup] = name3.split('::')
-  let sig: string | null = null
-  let target = ''
+  // привязки к РАЗНЫМ строкам («Роти 10шт» → «Роти 10 шт», «5шт» → «Роти 5 шт») объединяются: закупка в новой упаковке («20шт»)
+  // считается по всем этим строкам (Проверка цен — средняя, Анализ потерь — самая низкая); совпала фасовка — своя строка (20.12.2026)
+  const targets: string[] = []
+  const seen = new Set<string>()
   for (const k of keys) {
     const l = links[k]
     if (!l.targetProduct) return null // отвязка какой-то фасовки — человек сказал «не привязывать», ничего не складываем
     const list = linkTargetList(l.targetProduct)
     if (list.some((t) => packedRows.has(`${rest}::${sup}::${norm(t)}`))) return null
-    const mine = [...new Set(list.map((t) => norm(t)))].sort().join(TARGET_SEP)
-    if (sig != null && sig !== mine) return null // ведут к разным строкам («Роти 10шт / 5шт»)
-    sig = mine; target = l.targetProduct
+    for (const t of list) if (!seen.has(norm(t))) { seen.add(norm(t)); targets.push(t) }
   }
-  return sig == null ? null : target
+  return targets.length ? targets.join(TARGET_SEP) : null
 }
 const packedKeysCache = new WeakMap<object, Map<string, string[]>>()
 function packedKeysByName(links: Record<string, ProductLink>): Map<string, string[]> {
