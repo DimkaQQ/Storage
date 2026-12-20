@@ -49,6 +49,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS row_colors        (org_id TEXT NOT NULL, key TEXT NOT NULL, color TEXT NOT NULL, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS ambiguous_choices (org_id TEXT NOT NULL, key TEXT NOT NULL, price REAL NOT NULL, label TEXT, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS hidden_losses     (org_id TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (org_id, key));
+  CREATE TABLE IF NOT EXISTS row_packs         (org_id TEXT NOT NULL, key TEXT NOT NULL, pack TEXT NOT NULL, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS mark_changes      (org_id TEXT NOT NULL, key TEXT NOT NULL, old_key TEXT NOT NULL, ts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (org_id, key));
 `)
 // Время записи отметки строки (18.12.2026): при повторной загрузке месяца у позиции бывает несколько старых ключей — переносится
@@ -79,7 +80,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS audit_log (
 )`)
 db.exec('CREATE INDEX IF NOT EXISTS audit_log_org ON audit_log (org_id, id)')
 
-const TABLES = ['product_renames', 'supplier_renames', 'venue_overrides', 'new_venues', 'acknowledged_suppliers', 'product_pack_override', 'pack_aliases', 'product_links', 'supplier_links', 'plan_overrides', 'row_comments', 'row_colors', 'ambiguous_choices', 'hidden_losses']
+const TABLES = ['product_renames', 'supplier_renames', 'venue_overrides', 'new_venues', 'acknowledged_suppliers', 'product_pack_override', 'pack_aliases', 'product_links', 'supplier_links', 'plan_overrides', 'row_comments', 'row_colors', 'ambiguous_choices', 'hidden_losses', 'row_packs']
 
 /* ---------- reads: assemble the full Edits object a client expects ---------- */
 
@@ -145,7 +146,10 @@ function readEdits(db, orgId, withTs = false) {
   // 20.12.2026: отметку перенесли на позицию с другими кол-вом/суммой (накладную в iiko поправили) — «перепроверьте» (новый ключ → старый)
   let markChanges = {}
   try { markChanges = Object.fromEntries(db.prepare('SELECT key, old_key FROM mark_changes WHERE org_id=?').all(orgId).map((r) => [r.key, r.old_key])) } catch { /* нет таблицы */ }
-  const out = { productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices, hiddenLosses, markChanges }
+  // 20.12.2026: фасовка — просто поле у строки матрицы (ключ «точка::поставщик::название»), ни на что не влияет; старые копии без таблицы — пусто
+  let rowPacks = {}
+  try { rowPacks = Object.fromEntries(db.prepare('SELECT key, pack FROM row_packs WHERE org_id=? ORDER BY rowid').all(orgId).map((r) => [r.key, r.pack])) } catch { /* нет таблицы */ }
+  const out = { rowPacks, productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices, hiddenLosses, markChanges }
   // для восстановления из копии — время записи отметок (иначе после восстановления все отметки «одного возраста» и перенос выбрал бы
   // не последнюю); в старых копиях колонки ts нет — тогда без времени
   if (withTs) {
@@ -492,6 +496,10 @@ export function replaceAllEdits(orgId, e) {
       const v = String(text || '').trim(); if (!v) continue
       db.prepare('INSERT INTO row_comments (org_id, key, text, ts) VALUES (?,?,?,?)').run(orgId, k, v, tsOf('rowComments', k))
     }
+    for (const [key, pack] of Object.entries(plainObject(edits.rowPacks))) {
+      const k = str(key); const v = String(pack ?? '').trim(); if (!k || !v) continue
+      db.prepare('INSERT INTO row_packs (org_id, key, pack) VALUES (?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET pack=excluded.pack').run(orgId, k, v)
+    }
     for (const [key, on] of Object.entries(plainObject(edits.hiddenLosses))) {
       const k = str(key); if (!k || on !== true) continue
       db.prepare('INSERT INTO hidden_losses (org_id, key, ts) VALUES (?,?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, k, tsOf('hiddenLosses', k))
@@ -605,4 +613,26 @@ export function remapRowMarks(orgId, period, dataset) {
 /** «Проверено»: снять пометку «накладную поправили» со строки */
 export function ackMarkChange(orgId, key) {
   db.prepare('DELETE FROM mark_changes WHERE org_id=? AND key=?').run(orgId, String(key ?? ''))
+}
+
+/** Фасовка строки матрицы (поле для людей, на расчёт не влияет); пусто — убрать. */
+export function setRowPack(orgId, key, value) {
+  const k = str(key); if (!k) return
+  const v = String(value ?? '').trim().slice(0, 120)
+  if (!v) db.prepare('DELETE FROM row_packs WHERE org_id=? AND key=?').run(orgId, k)
+  else db.prepare('INSERT INTO row_packs (org_id, key, pack) VALUES (?,?,?) ON CONFLICT(org_id, key) DO UPDATE SET pack=excluded.pack').run(orgId, k, v)
+}
+/** Для migrate-keys.js: проставить фасовки строк, не трогая уже введённые людьми. Возвращает, сколько добавлено. */
+export function addRowPacksIfAbsent(orgId, map) {
+  let n = 0
+  tx(() => {
+    for (const [k, v] of Object.entries(map)) {
+      const r = db.prepare('INSERT INTO row_packs (org_id, key, pack) VALUES (?,?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, k, String(v).slice(0, 120))
+      n += Number(r.changes) || 0
+    }
+  })
+  return n
+}
+export function listRowPackKeys(orgId) {
+  return new Set(db.prepare('SELECT key FROM row_packs WHERE org_id=?').all(orgId).map((r) => r.key))
 }

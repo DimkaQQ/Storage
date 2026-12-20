@@ -1216,6 +1216,7 @@ const EDIT_OPS = {
   setRowComment: (orgId, { key, value, was }) => { editsDb.setRowComment(orgId, key, value); if (!String(value ?? '').trim()) safeCleared('row_comments', orgId, key, wasOf('setRowComment', was)) },
   setRowColor: (orgId, { key, value, was }) => { editsDb.setRowColor(orgId, key, value); if (value == null) safeCleared('row_colors', orgId, key, wasOf('setRowColor', was)) },
   ackMarkChange: (orgId, { key }) => editsDb.ackMarkChange(orgId, key),
+  setRowPack: (orgId, { key, value }) => editsDb.setRowPack(orgId, key, value),
   setHiddenLoss: (orgId, { key, value, was }) => { editsDb.setHiddenLoss(orgId, key, value); if (value !== true) safeCleared('hidden_losses', orgId, key, wasOf('setHiddenLoss', was)) },
   setAmbiguousChoice: (orgId, { key, value, was }) => { editsDb.setAmbiguousChoice(orgId, key, value); if (value == null) safeCleared('ambiguous_choices', orgId, key, wasOf('setAmbiguousChoice', was)) },
   reset: (orgId) => editsDb.resetEdits(orgId),

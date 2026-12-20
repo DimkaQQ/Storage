@@ -7,13 +7,10 @@
  *   docker exec pricecheck-api node src/migrate-keys.js --apply    # перенос (сначала копия данных в data/_backup-keys-…)
  *   добавки: --org <id> (только одна организация), --force (даже если ручной режим связей не включён)
  *
- * Дописать фасовки (из колонки F) к УЖЕ перенесённой организации — если перенос прошёл старой версией, где они сохранялись только у ягод/пюре:
- *   docker exec pricecheck-api node src/migrate-keys.js --packs-from data/_backup-keys-<время>            # пробный
- *   docker exec pricecheck-api node src/migrate-keys.js --packs-from data/_backup-keys-<время> --apply    # дописать
- * Берёт старые матрицы и старые привязки из той копии, добавляет только недостающие привязки по фасовкам; ничего не меняет и не удаляет.
- *
- * После --apply в настройках организации ставится matrixKeysV2: следующие синки матрицы читают только C, I и H.
- * Идемпотентно: повторный запуск ничего не делает, пока флаг стоит.
+ * Проставить фасовки строк (поле «Фасовка» в Справочниках, из колонки F) в УЖЕ перенесённой организации — по старым матрицам из копии:
+ *   docker exec pricecheck-api node src/migrate-keys.js --packs-from /app/data/_backup-keys-<время>            # пробный
+ *   docker exec pricecheck-api node src/migrate-keys.js --packs-from /app/data/_backup-keys-<время> --apply    # записать
+ * Добавляет только недостающие (введённое людьми не трогает); повторный запуск безопасен.
  */
 import { cpSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -88,10 +85,18 @@ function migrateOrg(org) {
   const oldIndex = { get: (k) => mainIndex.get(k) ?? allIndex.get(k) }
 
   const collisionSeen = new Set()
+  const rowPacks = {}
   for (const it of items) {
     const before = keysOf(it.m).length
     const r = remapMatchingToV2(it.m)
     it.out = r.matching
+    // фасовки из колонки F → поле «Фасовка» строки (ключ строки v2; у одной строки несколько фасовок — через запятую); главная матрица первой
+    for (const [oldKey, nk] of Object.entries(r.keyMap)) {
+      const pk = oldKey.split('::')[3]
+      if (!pk) continue
+      const cur = rowPacks[nk] ?? (rowPacks[nk] = [])
+      if (!cur.includes(pk)) cur.push(pk)
+    }
     rep.matrices++; rep.keysBefore += before; rep.keysAfter += keysOf(r.matching).length; rep.noLabel += r.noLabel
     if (it.kind === 'main') for (const k of keysOf(it.m)) if (!it.m.productLabels?.[k]) rep.noLabelKeys.push(k)
     for (const c of r.collisions) if (!collisionSeen.has(c.key)) { collisionSeen.add(c.key); rep.collisions.push(c) }
@@ -109,9 +114,8 @@ function migrateOrg(org) {
     // фасовку (закупка с этой фасовкой попадает ровно в свою строку, как раньше). Только ягоды/пюре (решение 10.12.2026: остальные
     // товары — по названию, несколько брендов под одним названием — привязка ко всем строкам).
     let addedHere = 0
-    // 20.12.2026 (решение заказчика): фасовки из колонки F переносим у ВСЕХ товаров, не только у ягод/пюре — в Справочниках у каждой строки
-    // стоит её прежняя фасовка (можно сменить). Плоская привязка остаётся запасной для незнакомой упаковки; у ягод/пюре она, как раньше, снимается.
-    if (l.targetProduct && !l.pack) {
+    // Фасовка в ПРИВЯЗКЕ — только у ягод/пюре (вкус). Фасовки всех остальных строк переносятся в обычное поле строки (rowPacks, см. ниже).
+    if (l.targetProduct && !l.pack && sensitive) {
       const [rest, sup, iiko] = String(l.key).split('::')
       const hits = oldIndex.get(`${rest}::${sup}::${norm(l.targetProduct)}`) ?? []
       const byPackLabel = new Map()
@@ -132,6 +136,7 @@ function migrateOrg(org) {
     else rep.links.kept++
   }
   rep.links.added = adds.length
+  rep.rowPacks = Object.keys(rowPacks).length
 
   if (APPLY) {
     try {
@@ -145,6 +150,7 @@ function migrateOrg(org) {
         else if (it.kind === 'snap') saveMatrixSnapshot(orgId, it.period, it.out)
         else saveMatrixTabSnapshot(orgId, it.tab, it.period, it.out)
       }
+      editsDb.addRowPacksIfAbsent(orgId, Object.fromEntries(Object.entries(rowPacks).map(([k, v]) => [k, v.join(', ')])))
       saveSettings(orgId, { matrixKeysV2: true })
     } catch (e) {
       rep.status = `ОШИБКА при переносе: ${e?.message || e}. Флаг не поставлен. Повторите команду (она безопасна) или верните данные из копии ${backupDir}`
@@ -153,55 +159,34 @@ function migrateOrg(org) {
   return rep
 }
 
-/** Дописать фасовки к уже перенесённой организации (см. шапку: --packs-from). Старые матрицы и привязки — из копии backupDir. */
+/** Проставить фасовки строк (поле «Фасовка» в Справочниках) уже перенесённой организации из старых матриц копии backupDir (колонка F). Уже введённые не трогает. */
 function packsFromBackup(org, backupDir) {
   const orgId = org.id
-  const rep = { org: org.name, id: orgId, total: 0, added: 0, existed: 0, adds: [] }
+  const rep = { org: org.name, id: orgId, found: 0, added: 0, existed: 0 }
   const dir = join(backupDir, 'orgs', orgId)
   if (!existsSync(dir)) { rep.error = `в копии нет папки ${dir}`; return rep }
-  const items = []
-  for (const f of readdirSync(dir)) {
-    if (!/^(matrix|matrixsnap-.*|matrixtab-.*)\.json$/.test(f)) continue
-    try { const j = JSON.parse(readFileSync(join(dir, f), 'utf8')); const m = f.startsWith('matrixtab-') ? j?.slice : j; if (m) items.push({ kind: f === 'matrix.json' ? 'main' : 'other', m }) } catch { /* битый файл пропускаем */ }
-  }
-  const buildIndex = (list) => {
-    const idx = new Map()
-    for (const it of list) for (const key of keysOf(it.m)) {
-      const parts = key.split('::')
-      const k = parts.slice(0, 3).join('::')
-      if (!idx.has(k)) idx.set(k, [])
-      idx.get(k).push({ label: it.m.productLabels?.[key] ? String(it.m.productLabels[key]) : '', pack: parts[3] || '' })
-    }
-    return idx
-  }
-  const mainIndex = buildIndex(items.filter((i) => i.kind === 'main'))
-  const allIndex = buildIndex(items)
-  const oldIndex = { get: (k) => mainIndex.get(k) ?? allIndex.get(k) }
-  const dbPath = join(backupDir, 'edits.db')
-  if (!existsSync(dbPath)) { rep.error = 'в копии нет edits.db'; return rep }
-  const oldLinks = Object.entries(editsDb.readEditsFromFile(dbPath, orgId).productLinks || {}).map(([key, v]) => ({ key, ...v }))
-  const haveKeys = new Set(editsDb.listProductLinksRaw(orgId).map((l) => l.key))
-  rep.total = oldLinks.length
-  for (const l of oldLinks) {
-    if (!l.targetProduct || l.pack) continue
-    const [rest, sup, iiko] = String(l.key).split('::')
-    const hits = oldIndex.get(`${rest}::${sup}::${norm(l.targetProduct)}`) ?? []
-    const byPackLabel = new Map()
-    for (const h of hits) if (h.pack && h.label) byPackLabel.set(h.pack, [...(byPackLabel.get(h.pack) ?? []), nameKeyV2(h.label)])
-    for (const [pk, labels] of byPackLabel) {
-      const uniq = [...new Set(labels)]
-      const nk = `${rest}::${sup}::${iiko}::${pk}`
-      if (uniq.length !== 1) continue
-      if (haveKeys.has(nk)) { rep.existed++; continue }
-      haveKeys.add(nk)
-      rep.adds.push({ key: nk, value: { targetProduct: uniq[0], supplier: l.supplier, rawProduct: l.rawProduct, pack: pk, restaurant: l.restaurant } })
+  const files = readdirSync(dir).filter((f) => /^(matrix|matrixsnap-.*|matrixtab-.*)\.json$/.test(f)).sort((a, b) => (a === 'matrix.json' ? -1 : b === 'matrix.json' ? 1 : a.localeCompare(b)))
+  const rowPacks = {}
+  for (const f of files) {
+    let m
+    try { const j = JSON.parse(readFileSync(join(dir, f), 'utf8')); m = f.startsWith('matrixtab-') ? j?.slice : j } catch { continue }
+    if (!m) continue
+    const r = remapMatchingToV2(m)
+    for (const [oldKey, nk] of Object.entries(r.keyMap)) {
+      const pk = oldKey.split('::')[3]
+      if (!pk) continue
+      const cur = rowPacks[nk] ?? (rowPacks[nk] = [])
+      if (!cur.includes(pk)) cur.push(pk)
     }
   }
-  rep.added = rep.adds.length
-  if (APPLY && rep.adds.length) {
-    editsDb.backupDbTo(join(backupDir, `edits-before-packs-${Date.now()}.db`))
-    editsDb.runInTransaction(() => { for (const a of rep.adds) editsDb.setProductLink(orgId, a.key, a.value) })
-  }
+  const have = editsDb.listRowPackKeys(orgId)
+  const todo = Object.fromEntries(Object.entries(rowPacks).filter(([k]) => !have.has(k)).map(([k, v]) => [k, v.join(', ')]))
+  rep.found = Object.keys(rowPacks).length
+  rep.existed = rep.found - Object.keys(todo).length
+  if (APPLY && Object.keys(todo).length) {
+    editsDb.backupDbTo(join(backupDir, `edits-before-rowpacks-${Date.now()}.db`))
+    rep.added = editsDb.addRowPacksIfAbsent(orgId, todo)
+  } else rep.added = Object.keys(todo).length
   return rep
 }
 
@@ -210,10 +195,10 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (pf > 0) {
     const bdir = process.argv[pf + 1]
     if (!bdir || bdir.startsWith('--')) { console.error('Укажите папку копии: --packs-from data/_backup-keys-<время>'); process.exit(1) }
-    console.log(APPLY ? '=== ДОПИСЫВАЕМ ФАСОВКИ (--apply) ===' : '=== ПРОБНЫЙ ПРОГОН: фасовки (ничего не меняется; для записи добавьте --apply) ===')
+    console.log(APPLY ? '=== ПРОСТАВЛЯЕМ ФАСОВКИ СТРОК (--apply) ===' : '=== ПРОБНЫЙ ПРОГОН: фасовки строк (ничего не меняется; для записи добавьте --apply) ===')
     for (const org of listOrgs().filter((o) => !ONLY || o.id === ONLY)) {
       const r = packsFromBackup(org, bdir)
-      console.log(`\nОрганизация «${r.org}» (${r.id}): ${r.error ? 'ОШИБКА — ' + r.error : `старых привязок ${r.total}; фасовок ${APPLY ? 'добавлено' : 'будет добавлено'} ${r.added}; уже было ${r.existed}`}`)
+      console.log(`\nОрганизация «${r.org}» (${r.id}): ${r.error ? 'ОШИБКА — ' + r.error : `строк с фасовкой в старых матрицах ${r.found}; фасовок ${APPLY ? 'проставлено' : 'будет проставлено'} ${r.added}; уже было ${r.existed}`}`)
     }
   } else main()
 }
@@ -235,7 +220,7 @@ for (const org of orgs) {
   console.log(`\nОрганизация «${r.org}» (${r.id}): ${r.status}`)
   if (r.matrices) {
     console.log(`  матриц (общая + снимки + рестораны): ${r.matrices}; строк было ${r.keysBefore}, стало ${r.keysAfter}; без названия (I): ${r.noLabel}`)
-    console.log(`  привязок товаров: всего ${r.links.total}, будут перенесены ${r.links.moved}, не трогаем ${r.links.kept}, к нескольким строкам ${r.links.ambiguous.length}, добавлено по фасовкам ${r.links.added ?? 0}; плоских привязок ягод/пюре оставлено как есть (вкусы — по фасовкам; закупка с незнакомой фасовкой будет «Нет в матрице»): ${r.links.berryFlat ?? 0}`)
+    console.log(`  привязок товаров: всего ${r.links.total}, будут перенесены ${r.links.moved}, не трогаем ${r.links.kept}, к нескольким строкам ${r.links.ambiguous.length}, добавлено по фасовкам (ягоды/пюре) ${r.links.added ?? 0}; фасовок в поле строк ${r.rowPacks ?? 0}; плоских привязок ягод/пюре оставлено как есть (вкусы — по фасовкам; закупка с незнакомой фасовкой будет «Нет в матрице»): ${r.links.berryFlat ?? 0}`)
     if (r.collisions.length) console.log(`  СЛИЯНИЕ строк с одинаковым названием (I) у одного поставщика: ${r.collisions.length} (цены останутся вариантами):\n` + r.collisions.slice(0, 20).map((c) => `    ${c.key}  ×${c.rows}  цены: ${c.prices.join(', ')}`).join('\n'))
     if (r.links.ambiguous.length) console.log('  Привязки к НЕСКОЛЬКИМ строкам (одно название из iiko → несколько наименований; план — средняя / в потерях самая низкая):\n' + r.links.ambiguous.slice(0, 20).map((a) => `    ${a.key} → ${a.variants.join(' | ')}`).join('\n'))
     if (r.noLabelKeys.length) console.log(`  ВНИМАНИЕ: ${r.noLabelKeys.length} строк матрицы без названия (колонка I) — их ключ пока из E. Впишите название в I в таблице, ДО удаления колонки E, иначе строки пропадут:\n` + r.noLabelKeys.slice(0, 10).map((k) => `    ${k}`).join('\n'))

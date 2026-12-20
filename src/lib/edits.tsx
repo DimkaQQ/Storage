@@ -21,6 +21,7 @@ function normalize(p: any): Edits {
     rowColors: p?.rowColors ?? {},
     hiddenLosses: p?.hiddenLosses ?? {},
     markChanges: p?.markChanges ?? {},
+    rowPacks: p?.rowPacks ?? {},
     ambiguousChoices: p?.ambiguousChoices ?? {},
   }
 }
@@ -317,6 +318,7 @@ interface Ctx {
   /** Анализ потерь: скрыть строку «Заказ не по матрице» (true) или вернуть (false); key = rowKey закупки. Сохраняется сразу. */
   setHiddenLoss: (key: string, hidden: boolean) => void
   ackMarkChange: (key: string) => void
+  setRowPack: (key: string, value: string) => void
   // Какой из нескольких неоднозначных вариантов (см. AmbiguousVariant в
   // lib/data.ts) реально купили — на ЭТУ ровно закупку (key = buildRowKey),
   // не на поставщик+товар вообще. Автосохраняется сразу, как rowComments/
@@ -1080,6 +1082,12 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     commitMark('rowColors', key, value)
   }, [commitMark])
   // «Проверено»: снять пометку «накладную в iiko поправили» (markChanges) со строки
+  // фасовка строки матрицы (поле «Фасовка» в Справочниках): сохраняется сразу, на расчёт не влияет
+  const setRowPack = useCallback((key: string, value: string) => {
+    const v = value.trim()
+    setEdits((e) => { const m = { ...(e.rowPacks ?? {}) }; if (v) m[key] = v; else delete m[key]; return { ...e, rowPacks: m } })
+    applyEditOp('setRowPack', { key, value: v }).then(reportOpResult)
+  }, [reportOpResult])
   const ackMarkChange = useCallback((key: string) => {
     setEdits((e) => { const m = { ...(e.markChanges ?? {}) }; delete m[key]; return { ...e, markChanges: m } })
     applyEditOp('ackMarkChange', { key }).then(reportOpResult)
@@ -1110,6 +1118,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
       rowComments: e.rowComments ?? {},
       rowColors: e.rowColors ?? {},
       hiddenLosses: e.hiddenLosses ?? {},
+      rowPacks: e.rowPacks ?? {},
       ambiguousChoices: e.ambiguousChoices ?? {},
     }
     updateEdits(() => next)
@@ -1147,7 +1156,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     venues, enableVenueByName, disableVenueByName, refreshMatrix,
     renameProduct, renameSupplier, setVenue,
     venueLabel,
-    acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setHiddenLoss, ackMarkChange, setAmbiguousChoice,
+    acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setHiddenLoss, ackMarkChange, setRowPack, setAmbiguousChoice,
     reset, replaceAll, undo, canUndo,
     saveError, dismissSaveError, keepNoteDraft, failedMarksText, retryFailedMarks, dismissFailedMarks, staleMarksText, dismissStaleMarks,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,

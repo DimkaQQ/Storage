@@ -564,6 +564,7 @@ export interface Edits {
   rowComments: Record<string, string>      // buildRowKey(...) -> свой комментарий пользователя к этой ровно закупке (Проверка цен)
   rowColors: Record<string, RowColor>      // buildRowKey(...) -> цветовая метка строки, если поставили вручную
   hiddenLosses?: Record<string, true>     // buildRowKey(...) -> строку «Заказ не по матрице» скрыли в Анализе потерь (17.12.2026): не входит в список и итоги потерь
+  rowPacks?: Record<string, string>       // «точка::поставщик::название» строки матрицы → фасовка (20.12.2026: просто поле для людей, на расчёт не влияет)
   markChanges?: Record<string, string>   // 20.12.2026: rowKey → прежний rowKey: отметку перенесли после правки накладной в iiko (другие кол-во/сумма) — «перепроверьте»
   ambiguousChoices: Record<string, AmbiguousVariant>  // buildRowKey(...) -> какой из нескольких вариантов (см. AmbiguousVariant) реально был куплен — выбор на КОНКРЕТНУЮ закупку конкретного периода, не на поставщик+товар вообще (другая закупка/другой месяц разруливается заново)
 }

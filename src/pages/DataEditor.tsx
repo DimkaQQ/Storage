@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PACK_PICKER } from '../lib/features'
 import { linkTargetList, groupMembersOf, TARGET_SEP } from '../lib/data'
-import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, isPackSensitiveProduct } from '../lib/data'
+import { fmt, norm, normPack, matchRestaurant, linkTargets, capitalize, scopedMatching, withSupplierLinks, ProductLink, SupplierLink, parseDataset, computeRows, supplierAliasFor, isExcludedPair, isPackSensitiveProduct, packMattersForLink, packKeptNames } from '../lib/data'
 import { useEdits, CatalogChange } from '../lib/edits'
 import { useAuth, levelOf, can } from '../lib/auth'
 import { fetchPeriods, fetchDataset } from '../lib/api'
@@ -62,7 +62,7 @@ function HoverTip({ text, children }: { text: string; children: ReactNode }) {
 
 export default function DataEditor() {
   const {
-    edits, rows, setVenue,
+    edits, rows, setVenue, setRowPack,
     setProductLink, setProductLinks,
     suppliers: suppliersBase, restaurants, matching: matchingBase, setSupplierLinks, manualMode, enableManualMode, status,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt, allPeriodsLoaded,
@@ -356,6 +356,11 @@ export default function DataEditor() {
     const assortment = !!row.pack && row.productSegment.includes('асс') && isPackSensitiveProduct(row.productSegment)
     return many || assortment ? row.pack : ''
   }
+  // ягоды/пюре/ассортименты: фасовка = вкус и остаётся в привязке (выбор из списка); у остальных строк фасовка — просто поле строки (rowPacks)
+  const keptNames = packKeptNames(edits.productLinks)
+  const isFlavorRow = (row: MatrixRow, name: string) =>
+    packMattersForLink(row.productSegment) || packMattersForLink(norm(name)) || keptNames.has(`${row.restaurantNorm}::${row.supplierNorm}::${norm(name)}`)
+  const rowPackKey = (row: MatrixRow) => `${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}`
   const resolveExplicitLink = (row: MatrixRow): { rawProduct: string; pack: string } | null => {
     const exact = linkedRawNameByTarget.get(`${row.restaurantNorm}::${row.supplierNorm}::${row.productSegment}::${row.pack}`)
     if (exact) return { rawProduct: exact, pack: row.pack }
@@ -426,7 +431,7 @@ export default function DataEditor() {
     // иначе привязка без фасовки (ловит закупку в любой упаковке) —
     // но у строки без своей фасовки (колонки F нет) фасовку из прежней привязки сохраняем, только если товар под НОВЫМ названием
     // реально приходил в этой фасовке — иначе плоская привязка (любая фасовка), как раньше
-    const keepPack = packPicker && !row.pack && explicit?.pack && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
+    const keepPack = packPicker && !row.pack && explicit?.pack && isFlavorRow(row, next) && packsOf(row, next).has(normPack(explicit.pack)) ? normPack(explicit.pack) : ''
     const linkPack = linkPackOf(row) || keepPack
     const newKey = next ? `${row.restaurantNorm}::${row.supplierNorm}::${norm(next)}::${linkPack}` : ''
     // прежнее название снимаем ТОЛЬКО с этой строки: если оно привязано и к другим строкам (несколько строк на одно название),
@@ -434,7 +439,7 @@ export default function DataEditor() {
     const oldKey = explicit ? `${row.restaurantNorm}::${row.supplierNorm}::${norm(explicit.rawProduct)}::${explicit.pack}` : ''
     // привязка с фасовкой (ягоды/пюре «в асс»): ключ уже ведёт к ДРУГОЙ строке — спрашиваем ДО любых изменений
     // перепривязка (не группа) — только у ягод/пюре «в асс», где фасовка = вкус; остальные товары с одним названием группируются
-    const packOwned = !!linkPack // 20.12.2026: фасовка в привязке — у любых товаров (после переноса фасовок из F)
+    const packOwned = !!linkPack && (!!linkPackOf(row) || isFlavorRow(row, next)) // фасовка в привязке — только ягоды/пюре/ассортименты
     if (next && packOwned && !conflictOk(newKey, row)) return
     if (oldKey && oldKey !== newKey) detachRow(oldKey, row)
     // у строки без своей фасовки снимаем и остальные привязки прежнего названия к ней (с другими фасовками). У строк с фасовкой
@@ -1052,7 +1057,10 @@ export default function DataEditor() {
                         <td className="td relative overflow-hidden text-xs text-fg-400">{editorRestaurant && changedBar(pChanges.length > 0)}<HoverName text={row.supplier} lines={2} /></td>
                         <td className="td overflow-hidden"><HoverName text={row.matrixLabel} lines={2} className="font-medium text-fg-100" /></td>
                         <td className="td overflow-hidden text-xs text-fg-400">
-                          {!packPicker || row.pack || !primary ? <HoverName text={row.pack || '—'} /> : (() => {
+                          {row.pack ? <HoverName text={row.pack} /> : !(packPicker && primary && isFlavorRow(row, primary)) ? (
+                            // 20.12.2026 (решение заказчика): фасовка — просто поле строки, не привязана к названию из iiko и ни на что не влияет
+                            <RowPackField value={edits.rowPacks?.[rowPackKey(row)] ?? ''} onCommit={(v) => setRowPack(rowPackKey(row), v)} />
+                          ) : (() => {
                             // своей фасовки у строки нет (колонка F пустая/удалена) — выбор из фасовок, с которыми товар приходил из iiko
                             const own = rowLinksFor(row, primary)
                             // несколько привязок этого названия к строке (с фасовкой и без) — показываем фасовку, если она одна
@@ -1273,3 +1281,20 @@ function ValueChecklist({ values, excluded, onChange }: {
   )
 }
 
+/** Поле «Фасовка» строки матрицы: обычный текст, сохраняется при выходе из поля или Enter. */
+function RowPackField({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
+  const [v, setV] = useState(value)
+  useEffect(() => setV(value), [value])
+  return (
+    <input
+      value={v}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => { if (v.trim() !== value) onCommit(v.trim()) }}
+      onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
+      maxLength={120}
+      placeholder="—"
+      title="Фасовка — просто пометка, на сравнение закупок не влияет"
+      className="h-8 w-full min-w-0 rounded-md border border-ink-600 bg-ink-900/60 px-1.5 text-xs text-fg-100 placeholder:text-fg-600 focus:border-brand-500 focus:outline-none"
+    />
+  )
+}
