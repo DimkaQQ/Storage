@@ -20,6 +20,7 @@ function normalize(p: any): Edits {
     rowComments: p?.rowComments ?? {},
     rowColors: p?.rowColors ?? {},
     hiddenLosses: p?.hiddenLosses ?? {},
+    markChanges: p?.markChanges ?? {},
     ambiguousChoices: p?.ambiguousChoices ?? {},
   }
 }
@@ -315,6 +316,7 @@ interface Ctx {
   setRowColor: (key: string, value: RowColor | null) => void
   /** Анализ потерь: скрыть строку «Заказ не по матрице» (true) или вернуть (false); key = rowKey закупки. Сохраняется сразу. */
   setHiddenLoss: (key: string, hidden: boolean) => void
+  ackMarkChange: (key: string) => void
   // Какой из нескольких неоднозначных вариантов (см. AmbiguousVariant в
   // lib/data.ts) реально купили — на ЭТУ ровно закупку (key = buildRowKey),
   // не на поставщик+товар вообще. Автосохраняется сразу, как rowComments/
@@ -697,7 +699,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
         }
         return map as any
       }
-      return { ...e, rowColors: merged('rowColors'), rowComments: merged('rowComments'), ambiguousChoices: merged('ambiguousChoices'), hiddenLosses: merged('hiddenLosses') }
+      return { ...e, rowColors: merged('rowColors'), rowComments: merged('rowComments'), ambiguousChoices: merged('ambiguousChoices'), hiddenLosses: merged('hiddenLosses'), markChanges: n.markChanges ?? {} }
     })
   }, [])
   const loadEdits = useCallback(async () => {
@@ -1077,6 +1079,11 @@ export function EditsProvider({ children }: { children: ReactNode }) {
   const setRowColor = useCallback((key: string, value: RowColor | null) => {
     commitMark('rowColors', key, value)
   }, [commitMark])
+  // «Проверено»: снять пометку «накладную в iiko поправили» (markChanges) со строки
+  const ackMarkChange = useCallback((key: string) => {
+    setEdits((e) => { const m = { ...(e.markChanges ?? {}) }; delete m[key]; return { ...e, markChanges: m } })
+    applyEditOp('ackMarkChange', { key }).then(reportOpResult)
+  }, [reportOpResult])
   const setHiddenLoss = useCallback((key: string, hidden: boolean) => {
     commitMark('hiddenLosses', key, hidden ? true : null)
   }, [commitMark])
@@ -1140,7 +1147,7 @@ export function EditsProvider({ children }: { children: ReactNode }) {
     venues, enableVenueByName, disableVenueByName, refreshMatrix,
     renameProduct, renameSupplier, setVenue,
     venueLabel,
-    acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setHiddenLoss, setAmbiguousChoice,
+    acknowledgeSupplier, unacknowledgeSupplier, setProductPackOverride, setPackAlias, setProductLink, setProductLinks, setSupplierLinks, manualMode, enableManualMode, pendingProductLinks, stageProductLink, setPlanOverride, setRowComment, setRowColor, setHiddenLoss, ackMarkChange, setAmbiguousChoice,
     reset, replaceAll, undo, canUndo,
     saveError, dismissSaveError, keepNoteDraft, failedMarksText, retryFailedMarks, dismissFailedMarks, staleMarksText, dismissStaleMarks,
     catalogDirty, catalogChanges, savingCatalog, saveCatalog, revertCatalog, revertAllCatalog, lastSavedAt,

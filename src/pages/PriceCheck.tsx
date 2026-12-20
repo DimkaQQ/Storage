@@ -1,7 +1,7 @@
 import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth, levelOf, can } from '../lib/auth'
 import { createPortal } from 'react-dom'
-import { Row, ROW_COLORS, Status, STATUS_META, AmbiguousVariant, money, signedMoney, pct, fmt, summarize, norm, capitalize } from '../lib/data'
+import { Row, ROW_COLORS, Status, STATUS_META, AmbiguousVariant, money, signedMoney, pct, fmt, fmt1, summarize, norm, capitalize } from '../lib/data'
 import { useEdits } from '../lib/edits'
 import { COLUMN_RESIZE } from '../lib/features'
 import { useClickOutside } from '../lib/hooks'
@@ -67,7 +67,7 @@ const STATUS_FILTERS: { id: Status; label: string }[] = [
 const packLabel = (r: { pack?: string }) => String(r.pack ?? '').trim()
 
 export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: Row[]; active?: boolean; city?: string | null; noData?: boolean; headerSlot?: HTMLElement | null }) {
-  const { setRowComment, setRowColor, setAmbiguousChoice, keepNoteDraft, edits, rows: allRows, allPeriodsMode, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey, setPeriod } = useEdits()
+  const { setRowComment, setRowColor, setAmbiguousChoice, ackMarkChange, keepNoteDraft, edits, rows: allRows, allPeriodsMode, period, venueLabel, updateAll, updateStep, syncing, status, reloadStatus, reloadData, periods, periodKey, setPeriod } = useEdits()
   // роль 4: только смотреть — покраска строк, заметки и выбор варианта недоступны (их ставят роли 5 и 6), фильтры и «Обновить iiko» — можно
   const canEdit = can.edit(levelOf(useAuth().user))
   const [updMsg, setUpdMsg] = useState<{ ok: boolean; message: string } | null>(null)
@@ -705,6 +705,18 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                   </td>
                   <td className="td relative overflow-visible px-1.5 text-center">
                     <span className="inline-flex items-center gap-1">
+                      {(() => {
+                        // 20.12.2026: цвет/заметку перенесли сюда после правки накладной в iiko (другие кол-во/сумма) — «перепроверьте»
+                        const old = edits.markChanges?.[r.rowKey]
+                        if (!old) return null
+                        const p = old.split('::')
+                        const n = r.rowKey.split('::')
+                        const was = `было: кол-во ${fmt1(Number(p[5]))}, сумма ${fmt(Number(p[6]))} ₸`
+                        const tip = `Накладную в iiko поправили — перепроверьте строку (${was}; стало: кол-во ${fmt1(Number(n[5]))}, сумма ${fmt(Number(n[6]))} ₸).${canEdit ? ' Нажмите, когда проверили.' : ''}`
+                        return canEdit
+                          ? <button onClick={() => ackMarkChange(r.rowKey)} title={tip} className="rounded-md bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn hover:bg-warn/25">поправили ✓</button>
+                          : <span title={tip} className="rounded-md bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn">поправили</span>
+                      })()}
                       {r.note && <InfoTip text={r.note} align="left" />}
                       <NoteHoverTip text={r.userComment}>
                         {canEdit ? <button

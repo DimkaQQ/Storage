@@ -49,6 +49,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS row_colors        (org_id TEXT NOT NULL, key TEXT NOT NULL, color TEXT NOT NULL, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS ambiguous_choices (org_id TEXT NOT NULL, key TEXT NOT NULL, price REAL NOT NULL, label TEXT, PRIMARY KEY (org_id, key));
   CREATE TABLE IF NOT EXISTS hidden_losses     (org_id TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (org_id, key));
+  CREATE TABLE IF NOT EXISTS mark_changes      (org_id TEXT NOT NULL, key TEXT NOT NULL, old_key TEXT NOT NULL, ts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (org_id, key));
 `)
 // Время записи отметки строки (18.12.2026): при повторной загрузке месяца у позиции бывает несколько старых ключей — переносится
 // последняя по времени (rowid не годится: ON CONFLICT DO UPDATE его не меняет). Старые записи — 0.
@@ -141,7 +142,10 @@ function readEdits(db, orgId, withTs = false) {
   // таблицы может не быть в старой копии базы (restore.tar до 17.12.2026) — тогда скрытых нет
   let hiddenLosses = {}
   try { hiddenLosses = Object.fromEntries(db.prepare('SELECT key FROM hidden_losses WHERE org_id=? ORDER BY rowid').all(orgId).map((r) => [r.key, true])) } catch { /* нет таблицы */ }
-  const out = { productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices, hiddenLosses }
+  // 20.12.2026: отметку перенесли на позицию с другими кол-вом/суммой (накладную в iiko поправили) — «перепроверьте» (новый ключ → старый)
+  let markChanges = {}
+  try { markChanges = Object.fromEntries(db.prepare('SELECT key, old_key FROM mark_changes WHERE org_id=?').all(orgId).map((r) => [r.key, r.old_key])) } catch { /* нет таблицы */ }
+  const out = { productRenames, supplierRenames, venueOverrides, newVenues, acknowledgedSuppliers, productPackOverride, packAliases, productLinks, supplierLinks, planOverrides, rowComments, rowColors, ambiguousChoices, hiddenLosses, markChanges }
   // для восстановления из копии — время записи отметок (иначе после восстановления все отметки «одного возраста» и перенос выбрал бы
   // не последнюю); в старых копиях колонки ts нет — тогда без времени
   if (withTs) {
@@ -586,9 +590,19 @@ export function remapRowMarks(orgId, period, dataset) {
         const cand = byBase.get(markBaseOf(key)) || []
         if (cand.length !== 1 || has.has(cand[0])) continue // позиции нет, их несколько или у новой уже своя отметка
         db.prepare(`UPDATE ${table} SET key=? WHERE org_id=? AND key=?`).run(cand[0], orgId, key)
+        // накладную поправили — пометка «перепроверьте» на новой строке (снимается кнопкой «Проверено», ackMarkChange); если старый
+        // ключ сам был с пометкой, «было» берём самое первое
+        const prev = db.prepare('SELECT old_key FROM mark_changes WHERE org_id=? AND key=?').get(orgId, key)
+        db.prepare('INSERT INTO mark_changes (org_id, key, old_key, ts) VALUES (?,?,?,?) ON CONFLICT(org_id, key) DO NOTHING').run(orgId, cand[0], prev?.old_key ?? key, Date.now())
+        if (prev) db.prepare('DELETE FROM mark_changes WHERE org_id=? AND key=?').run(orgId, key)
         has.add(cand[0]); moved++
       }
     }
   })
   return moved
+}
+
+/** «Проверено»: снять пометку «накладную поправили» со строки */
+export function ackMarkChange(orgId, key) {
+  db.prepare('DELETE FROM mark_changes WHERE org_id=? AND key=?').run(orgId, String(key ?? ''))
 }

@@ -26,6 +26,7 @@ const VENUE_FIELDS = { city: 'город', brand: 'бренд', entity: 'юрл�
 export function describeEdit(type, p = {}) {
   const E = CAT.EDITS
   switch (type) {
+    case 'ackMarkChange': return [E, 'Отметил: перепроверил строку после правки накладной', cut(String(p.key ?? '').split('::').slice(1, 4).join(' · '))]
     case 'renameProduct': return [E, 'Переименовал товар', `${cut(p.original)} → ${cut(p.name) || '(название сброшено)'}`]
     case 'renameSupplier': return [E, 'Переименовал компанию', `${cut(p.original)} → ${cut(p.name) || '(название сброшено)'}`]
     case 'setVenue': return [E, 'Изменил точку', `${cut(p.restaurant)}: ${Object.keys(p.patch || {}).map((k) => VENUE_FIELDS[k] || k).join(', ') || 'настройки'}`]
