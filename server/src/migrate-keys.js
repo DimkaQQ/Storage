@@ -7,10 +7,15 @@
  *   docker exec pricecheck-api node src/migrate-keys.js --apply    # перенос (сначала копия данных в data/_backup-keys-…)
  *   добавки: --org <id> (только одна организация), --force (даже если ручной режим связей не включён)
  *
+ * Дописать фасовки (из колонки F) к УЖЕ перенесённой организации — если перенос прошёл старой версией, где они сохранялись только у ягод/пюре:
+ *   docker exec pricecheck-api node src/migrate-keys.js --packs-from data/_backup-keys-<время>            # пробный
+ *   docker exec pricecheck-api node src/migrate-keys.js --packs-from data/_backup-keys-<время> --apply    # дописать
+ * Берёт старые матрицы и старые привязки из той копии, добавляет только недостающие привязки по фасовкам; ничего не меняет и не удаляет.
+ *
  * После --apply в настройках организации ставится matrixKeysV2: следующие синки матрицы читают только C, I и H.
  * Идемпотентно: повторный запуск ничего не делает, пока флаг стоит.
  */
-import { cpSync, mkdirSync, existsSync } from 'node:fs'
+import { cpSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
@@ -148,7 +153,70 @@ function migrateOrg(org) {
   return rep
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) main()
+/** Дописать фасовки к уже перенесённой организации (см. шапку: --packs-from). Старые матрицы и привязки — из копии backupDir. */
+function packsFromBackup(org, backupDir) {
+  const orgId = org.id
+  const rep = { org: org.name, id: orgId, total: 0, added: 0, existed: 0, adds: [] }
+  const dir = join(backupDir, 'orgs', orgId)
+  if (!existsSync(dir)) { rep.error = `в копии нет папки ${dir}`; return rep }
+  const items = []
+  for (const f of readdirSync(dir)) {
+    if (!/^(matrix|matrixsnap-.*|matrixtab-.*)\.json$/.test(f)) continue
+    try { const j = JSON.parse(readFileSync(join(dir, f), 'utf8')); const m = f.startsWith('matrixtab-') ? j?.slice : j; if (m) items.push({ kind: f === 'matrix.json' ? 'main' : 'other', m }) } catch { /* битый файл пропускаем */ }
+  }
+  const buildIndex = (list) => {
+    const idx = new Map()
+    for (const it of list) for (const key of keysOf(it.m)) {
+      const parts = key.split('::')
+      const k = parts.slice(0, 3).join('::')
+      if (!idx.has(k)) idx.set(k, [])
+      idx.get(k).push({ label: it.m.productLabels?.[key] ? String(it.m.productLabels[key]) : '', pack: parts[3] || '' })
+    }
+    return idx
+  }
+  const mainIndex = buildIndex(items.filter((i) => i.kind === 'main'))
+  const allIndex = buildIndex(items)
+  const oldIndex = { get: (k) => mainIndex.get(k) ?? allIndex.get(k) }
+  const dbPath = join(backupDir, 'edits.db')
+  if (!existsSync(dbPath)) { rep.error = 'в копии нет edits.db'; return rep }
+  const oldLinks = Object.entries(editsDb.readEditsFromFile(dbPath, orgId).productLinks || {}).map(([key, v]) => ({ key, ...v }))
+  const haveKeys = new Set(editsDb.listProductLinksRaw(orgId).map((l) => l.key))
+  rep.total = oldLinks.length
+  for (const l of oldLinks) {
+    if (!l.targetProduct || l.pack) continue
+    const [rest, sup, iiko] = String(l.key).split('::')
+    const hits = oldIndex.get(`${rest}::${sup}::${norm(l.targetProduct)}`) ?? []
+    const byPackLabel = new Map()
+    for (const h of hits) if (h.pack && h.label) byPackLabel.set(h.pack, [...(byPackLabel.get(h.pack) ?? []), nameKeyV2(h.label)])
+    for (const [pk, labels] of byPackLabel) {
+      const uniq = [...new Set(labels)]
+      const nk = `${rest}::${sup}::${iiko}::${pk}`
+      if (uniq.length !== 1) continue
+      if (haveKeys.has(nk)) { rep.existed++; continue }
+      haveKeys.add(nk)
+      rep.adds.push({ key: nk, value: { targetProduct: uniq[0], supplier: l.supplier, rawProduct: l.rawProduct, pack: pk, restaurant: l.restaurant } })
+    }
+  }
+  rep.added = rep.adds.length
+  if (APPLY && rep.adds.length) {
+    editsDb.backupDbTo(join(backupDir, `edits-before-packs-${Date.now()}.db`))
+    editsDb.runInTransaction(() => { for (const a of rep.adds) editsDb.setProductLink(orgId, a.key, a.value) })
+  }
+  return rep
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const pf = process.argv.indexOf('--packs-from')
+  if (pf > 0) {
+    const bdir = process.argv[pf + 1]
+    if (!bdir || bdir.startsWith('--')) { console.error('Укажите папку копии: --packs-from data/_backup-keys-<время>'); process.exit(1) }
+    console.log(APPLY ? '=== ДОПИСЫВАЕМ ФАСОВКИ (--apply) ===' : '=== ПРОБНЫЙ ПРОГОН: фасовки (ничего не меняется; для записи добавьте --apply) ===')
+    for (const org of listOrgs().filter((o) => !ONLY || o.id === ONLY)) {
+      const r = packsFromBackup(org, bdir)
+      console.log(`\nОрганизация «${r.org}» (${r.id}): ${r.error ? 'ОШИБКА — ' + r.error : `старых привязок ${r.total}; фасовок ${APPLY ? 'добавлено' : 'будет добавлено'} ${r.added}; уже было ${r.existed}`}`)
+    }
+  } else main()
+}
 function main() {
 const orgs = listOrgs().filter((o) => !ONLY || o.id === ONLY)
 if (APPLY) {
