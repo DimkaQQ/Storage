@@ -177,6 +177,15 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
   // Открытый попап "заметка/цвет" — по rowKey строки, не по id (id меняется
   // между парсингами, а попап открыт как раз пока пользователь печатает).
   const [openNoteFor, setOpenNoteFor] = useState<string | null>(null)
+  // окно «накладную в iiko поправили» (значок «!») — по rowKey строки
+  const [openChangeFor, setOpenChangeFor] = useState<string | null>(null)
+  const [changeRect, setChangeRect] = useState<{ top: number; bottom: number; right: number } | null>(null)
+  useEffect(() => {
+    if (!openChangeFor) return
+    const close = () => setOpenChangeFor(null)
+    window.addEventListener('scroll', close, true); window.addEventListener('resize', close)
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close) }
+  }, [openChangeFor])
   // Перечитать данные, когда чужое обновление закончилось ИЛИ сменилось время последней загрузки (ночное автообновление, чужой «Обновить
   // iiko», пока вкладка была скрыта — «идёт обновление» мы тогда не видели): иначе отметки ставились бы на строки старой загрузки.
   // Одно перечитывание на событие
@@ -705,22 +714,16 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                   </td>
                   <td className="td relative overflow-visible px-1.5 text-center">
                     <span className="inline-flex items-center gap-1">
-                      {(() => {
-                        // 20.12.2026: цвет/заметку перенесли сюда после правки накладной в iiko (другие кол-во/сумма) — «перепроверьте»
-                        const old = edits.markChanges?.[r.rowKey]
-                        if (!old) return null
-                        const p = old.split('::')
-                        const n = r.rowKey.split('::')
-                        const was = `было: кол-во ${fmt1(Number(p[5]))}, сумма ${fmt(Number(p[6]))} ₸`
-                        const tip = `Накладную в iiko поправили — перепроверьте строку (${was}; стало: кол-во ${fmt1(Number(n[5]))}, сумма ${fmt(Number(n[6]))} ₸).${canEdit ? ' Нажмите, когда проверили.' : ''}`
-                        return canEdit
-                          ? <button onClick={() => ackMarkChange(r.rowKey)} title={tip} className="inline-flex shrink-0 text-warn hover:opacity-80"><WarnDot /></button>
-                          : <span title={tip} className="inline-flex shrink-0 cursor-default text-warn"><WarnDot /></span>
-                      })()}
+                      {edits.markChanges?.[r.rowKey] && (
+                        // 20.12.2026: цвет/заметку перенесли сюда после правки накладной в iiko (другие кол-во/сумма) — «перепроверьте»;
+                        // клик открывает окно «было → сейчас» с кнопкой «Проверено»
+                        <button onClick={(e) => { const b = e.currentTarget.getBoundingClientRect(); setChangeRect({ top: b.top, bottom: b.bottom, right: b.right }); setOpenChangeFor(openChangeFor === r.rowKey ? null : r.rowKey); setOpenNoteFor(null) }}
+                          title="Накладную в iiko поправили — нажмите, чтобы посмотреть, что изменилось" className="inline-flex shrink-0 text-warn hover:opacity-80"><WarnDot /></button>
+                      )}
                       {r.note && <InfoTip text={r.note} align="left" />}
                       <NoteHoverTip text={r.userComment}>
                         {canEdit ? <button
-                          onClick={() => { setOpenNoteFor(openNoteFor === r.rowKey ? null : r.rowKey); setDraft(r.userComment ?? '') }}
+                          onClick={() => { setOpenChangeFor(null); setOpenNoteFor(openNoteFor === r.rowKey ? null : r.rowKey); setDraft(r.userComment ?? '') }}
                           className={`inline-flex items-center gap-1 rounded-md px-1 py-1 hover:bg-ink-750 ${r.userComment || r.rowColor ? 'text-brand-300' : 'text-fg-500'}`}
                           // Не дублируем текст заметки нативным title — его
                           // уже показывает NoteHoverTip (мгновенно, без
@@ -791,6 +794,34 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
           {shown.length < filtered.length && <div ref={sentinelRef} className="h-px" />}
         </div>
       </div>
+      {openChangeFor && changeRect && edits.markChanges?.[openChangeFor] && createPortal((() => {
+        const key = openChangeFor
+        const was = edits.markChanges![key].split('::')
+        const now = key.split('::')
+        const line = (k: string[]) => `${fmt1(Number(k[5]))} · ${fmt(Number(k[6]))} ₸`
+        const H = 190
+        const below = changeRect.bottom + 6 + H < window.innerHeight
+        const top = below ? changeRect.bottom + 6 : Math.max(8, changeRect.top - 6 - H)
+        const left = Math.max(8, Math.min(window.innerWidth - 264, changeRect.right - 256))
+        return (
+          <div className="fixed z-50 w-64 rounded-xl border border-ink-600 bg-ink-800 p-3 text-left shadow-card" style={{ top, left }}>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-warn"><WarnDot /> Накладную в iiko поправили</span>
+              <button onClick={() => setOpenChangeFor(null)} className="text-fg-500 hover:text-fg-300"><IClose width={14} height={14} /></button>
+            </div>
+            <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+              <span /><span className="text-fg-500">кол-во · сумма</span>
+              <span className="text-fg-500">Было</span><span className="text-fg-400 line-through">{line(was)}</span>
+              <span className="text-fg-500">Сейчас</span><span className="font-medium text-fg-100">{line(now)}</span>
+            </div>
+            <p className="mt-2 text-[11px] text-fg-500">Цвет и заметка остались. Перепроверьте строку.</p>
+            {canEdit && (
+              <button onClick={() => { ackMarkChange(key); setOpenChangeFor(null) }}
+                className="mt-3 h-8 w-full rounded-lg bg-brand-500 text-xs font-medium text-white hover:bg-brand-400">Проверено</button>
+            )}
+          </div>
+        )
+      })(), document.body)}
     </div>
   )
 }
