@@ -714,8 +714,8 @@ export default function PriceCheck({ rows, city, noData, headerSlot }: { rows: R
                         const was = `было: кол-во ${fmt1(Number(p[5]))}, сумма ${fmt(Number(p[6]))} ₸`
                         const tip = `Накладную в iiko поправили — перепроверьте строку (${was}; стало: кол-во ${fmt1(Number(n[5]))}, сумма ${fmt(Number(n[6]))} ₸).${canEdit ? ' Нажмите, когда проверили.' : ''}`
                         return canEdit
-                          ? <button onClick={() => ackMarkChange(r.rowKey)} title={tip} className="rounded-md bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn hover:bg-warn/25">поправили ✓</button>
-                          : <span title={tip} className="rounded-md bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn">поправили</span>
+                          ? <button onClick={() => ackMarkChange(r.rowKey)} title={tip} className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-warn text-[11px] font-bold leading-none text-ink-950 hover:opacity-80">!</button>
+                          : <span title={tip} className="inline-flex h-4 w-4 shrink-0 cursor-default items-center justify-center rounded-full bg-warn text-[11px] font-bold leading-none text-ink-950">!</span>
                       })()}
                       {r.note && <InfoTip text={r.note} align="left" />}
                       <NoteHoverTip text={r.userComment}>
